@@ -94,7 +94,7 @@ flowchart LR
 
 ## Skill Registry
 
-Load a skill only when the step needs it. Profile: **all** = every variant · **gobiz** = root + `monorepo/` only (excluded from `general/`) · **workspace** = provided by the host workspace (e.g. `monorepo/skills/`, index `monorepo/docs/skills.md`), use only if present.
+Load a skill only when the step needs it. Profile: **all** = every variant · **gobiz** = root only (excluded from `general/`) · **workspace** = provided by the host workspace (e.g. `monorepo/skills/`, index `monorepo/docs/skills.md`), use only if present.
 
 | Need | Skill | Profile | Stages |
 |---|---|---|---|

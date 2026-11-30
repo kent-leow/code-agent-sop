@@ -64,7 +64,7 @@ class Tree(unittest.TestCase):
             self.assertEqual(self.rules(root, "gobiz", "MOLBLT-3-ok"), ["investigation-name"])
 
     def test_profile_line_present_in_every_variant(self):
-        for variant in ("", "general/", "monorepo/"):
+        for variant in ("", "general/"):
             for host in (".github", ".claude"):
                 md = ROOT / f"{variant}{host}/skills/docs-folder/SKILL.md"
                 with self.subTest(md=str(md.relative_to(ROOT))):

@@ -128,7 +128,7 @@ class HookSettings(unittest.TestCase):
         self.assertEqual(json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"], "deny", r.stderr[-300:])
 
     def test_settings_reference_existing_hooks(self):
-        for base in (ROOT / ".claude", ROOT / "general" / ".claude", ROOT / "monorepo" / ".claude"):
+        for base in (ROOT / ".claude", ROOT / "general" / ".claude"):
             with self.subTest(base=str(base.relative_to(ROOT))):
                 cfg = json.loads((base / "settings.json").read_text())
                 cmds = [h["command"] for groups in cfg["hooks"].values() for g in groups for h in g["hooks"]]

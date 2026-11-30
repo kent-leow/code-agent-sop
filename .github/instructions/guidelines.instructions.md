@@ -64,3 +64,40 @@ applyTo: "**"
 ## Quality Gates
 - Tests first; cover edges; mock externals
 - Pin dependency versions; check CVEs; justify new dependencies
+
+<!-- monorepo-context -->
+## Monorepo Workspace (conditional)
+
+**Applies only if `monorepo/AGENTS.md` exists** in the workspace (GoBusiness workspaces); otherwise skip this section entirely.
+
+```
+workspace/
+├── monorepo/           # Main monorepo with AGENTS.md, CLAUDE.md, skills/
+├── molb-dp-shiok-job/  # Sibling project
+└── other-project/      # Another sibling
+```
+
+### Context Loading Order
+1. **These instructions** — apply universally
+2. **Monorepo context** — when working on monorepo or monorepo-aware tasks:
+   - Read `monorepo/AGENTS.md` first for routing
+   - Follow intent routing in `monorepo/docs/monorepo/intents/`
+   - Use skills from `monorepo/skills/` tree
+3. **Service-local context** — when working on a specific service inside monorepo:
+   - Check for `AGENTS.md` inside the service folder
+   - Use `service-context.md` / `.monorepo-context.yml` if local guidance is thin
+4. **Sibling projects** — when working on non-monorepo projects:
+   - Read their local `SNAPSHOT.md` or `README.md`
+   - Do not apply monorepo conventions to sibling projects
+
+### Monorepo Skills
+- Canonical skill location: `monorepo/skills/<skill-name>/SKILL.md`
+- Discovery index: `monorepo/docs/skills.md`
+- MR workflow: `monorepo/skills/gitlab-branch-stage-push-mr/SKILL.md`
+
+### Cross-project Work
+- Identify which repo(s) the task touches before reading anything
+- Monorepo tasks → follow monorepo routing
+- Sibling project tasks → use that project's local conventions
+- Mixed tasks → handle each repo according to its conventions
+<!-- /monorepo-context -->

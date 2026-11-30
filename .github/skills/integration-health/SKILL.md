@@ -40,7 +40,8 @@ metadata:
 | Live result | Action |
 |---|---|
 | `unreachable … VPN/network?` (OpenSearch, Postgres) | Ask user to connect VPN, re-run with `--only` |
-| `HTTP 401/403` | Token expired/revoked → user regenerates in `~/.zshenv`; never work around |
+| Config missing (offline check) | Ask user to run `./setup_env.sh` (code-agent-sop repo root) in their own terminal — arrow-key menu, never pipe secrets through the agent — then `source ~/.zshenv` |
+| `HTTP 401/403` | Token expired/revoked → user regenerates, then updates it via `./setup_env.sh`; never work around |
 | `⚠️ expired` (aws) | Run `aws sso login --profile staging` **async**, hand user URL + code (aws-access Login) |
 | Optional integration failing | Continue; note the evidence gap in the report |
 
