@@ -26,6 +26,8 @@ The unit of proof is the **acceptance criterion**. No test-case or scenario numb
 | verdict | ✅ / ❌ / ⏭ + **Why this proves it**: one or two sentences linking BEFORE vs AFTER evidence to the AC's Then |
 
 - Screenshot **after** the result is visible; recording covers login → steps → logout
+- Screenshot the region the claim is about: scroll the dialog's scroll container (not `window`) until the field, its heading and its neighbours are in frame; move the cursor off the control (`ab mouse move 1700 950`); two steps that should differ must not be byte-identical (`shasum`) — the qa-evidence-comment audit gate rejects these
+- Keep the raw form/state shots (`v2/raw-<state>.png`); before publishing they are annotated per qa-evidence-comment **Annotated screenshots** — red banner + box for BEFORE (where the feature is missing / the bug shows), green for AFTER (the new control + its observed value), same crop across a step series
 - An AC with several conditions (e.g. valid + invalid input) → one run per condition under the same AC: id `AC<n>-<PHASE>-<condition>` (e.g. `AC2-AFTER-invalid-uen`); still reported under AC<n>
 - Not testable → `⏭ Not testable — <reason>` under that AC; never silently dropped
 - UI computed from the request (e.g. "show live value") can't prove persistence → assert on backend evidence
@@ -109,21 +111,13 @@ Write `<DOCS_DIR>/TEST-REPORT.md` from `$S/report-template.md`:
 
 ## Phase 6 — Publish to Jira (ALWAYS ask; post only on yes)
 
-1. Write `<DOCS_DIR>/jira-evidence.json` (manifest; schema in `$S/jira_publish.py` docstring):
-   - `run_id` = `<KEY>-<env>-<YYYYMMDDTHHMM>` (duplicate guard), `title`, `header` rows (MR, pipeline, env, BEFORE `BASE_REF` @ sha, AFTER merge-ref @ sha, tested window, test users), `verdict` + `verdict_note`
-   - one `acs[]` entry per AC, in AC order: `ac`, `source`, `criterion`, `result`, `before` (`summary` + `evidence[]`, or `skipped`), `after` (`summary` + `evidence[]`), `explanation` (why this proves it); `regression[]` same shape keyed by `check`
-   - `evidence[]` ordered **recording → step screenshots → log-evidence screenshot**; every file gets a plain-language `caption` for a PO/QA reader saying **what is on screen and what it proves**, e.g.
-     - `AC1-BEFORE-step1-dashboard.png` → "master @ 1a2b3c4d: dashboard header still shows the OLD name — reproduces the reported bug."
-     - `AC1-AFTER-rename-new-name.mp4` → "Recording: log in as the renamed entity → dashboard → My Account → log out."
-     - `AC1-AFTER-step1-dashboard.png` → "Dashboard header after login shows the NEW Corppass name 'CMS-1530 New Foreign Co Pte Ltd'."
-     - `AC1-AFTER-log-evidence.png` → "company-profile logs (highlighted): 'Synced entity name' at 14:46:53 = the DB was updated exactly once."
-   - Never caption beyond what the file shows; no NRIC/UEN of real users; raw `*.json`/`.html` are not attached (screenshots of them are)
-   - `observations` = report observations (severity first); `footer` = where the full report lives
-2. `source ~/.zshenv && python3 $S/jira_publish.py preview --manifest <DOCS_DIR>/jira-evidence.json --art <DOCS_DIR>/test-artifacts` (read-only, network escalation) → fails on any missing file/caption; reports upload list, files already attached, >10 MB files, name conflicts, and whether this run was already posted.
-3. Ask the user (AskUserQuestion) — question must stand alone: issue key, N files / X MB, verdict, and whether a comment already exists. Options: **Post comment + attach all** · **Show me the comment first** (print the rendered wiki markup, then ask again) · **Don't post**.
-4. Yes → `python3 $S/jira_publish.py publish --manifest … --art … --confirmed` → uploads only missing attachments (sequential, POST never retried), posts ONE comment (wiki: AC summary table, then per AC: criterion → BEFORE evidence → AFTER evidence → why it proves it; thumbnails for images, attachment links for recordings), writes `jira-evidence.json.published.json`.
-   - Partial failure → script prints what was uploaded; report it exactly; re-running `publish` skips attached files but refuses to post a 2nd comment for the same `run_id`.
-   - Report the comment URL + attachment count to the user. No → say nothing was posted; artifacts stay local.
+Owned by the **qa-evidence-comment** skill (layout, image audit gate, publish/update, verify) — follow its Procedure:
+
+1. Manifest `<DOCS_DIR>/jira-comment.json`: `run_id` = `<KEY>-<env>-<YYYYMMDDTHHMM>`, header, verdict, AC summary, one `acs[].cases[]` entry per BEFORE/AFTER run, `regression[]`, observations
+   - every file gets a plain-language caption for a PO/QA reader saying **what is on screen and what it proves** (e.g. "master: Email field goes straight to For System Audit — no Email Notification section"); never caption beyond what the file shows; no NRIC/UEN of real users; raw `*.json`/`.html` are not attached (screenshots of them are)
+2. Image audit: open every image and confirm it proves its caption (right region in frame, labels visible, cursor clear, log zero backed by a positive signal) — recapture under `-v2` names until the gate passes
+3. `preview` → ask the user (AskUserQuestion, standalone question: issue key, new vs update, files, verdict) → `publish --confirmed` or `update --comment-id <id> --confirmed` → verify (all panels + files rendered, 0 errors) → report the comment URL
+4. `$S/jira_publish.py` stays as the HTTP/upload library used by qa-evidence-comment; its own flat layout is legacy — don't use it for new comments
 5. GitLab MR comment = a separate ask (not bundled with Jira).
 
 ## Phase 7 — Wrap-up

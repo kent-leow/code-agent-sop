@@ -114,6 +114,7 @@ Load a skill only when the step needs it. Profile: **all** = every variant · **
 | MR/PR threads, comments, CI job logs | git-apis | gobiz | 1, 6–9 |
 | Reserve / release lower env, MR impact, Flyway | env-chope | gobiz | 5, 8, 10 |
 | BEFORE/AFTER evidence testing | qa-evidence-testing | gobiz | 8 |
+| Jira evidence comment: case panels, red/green annotated screenshots, image audit, post/update + verify | qa-evidence-comment | gobiz | 8 |
 | APEX gateway failures | investigate-apex | gobiz | 1 |
 | Library/framework docs at the pinned version | live-docs | workspace | 3, 5, 6 |
 | Drive a browser to verify UI | web-exploration | workspace | 6, 8 |

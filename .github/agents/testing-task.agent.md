@@ -6,7 +6,7 @@ argument-hint: "Any of: task-NNN.md / .docs/ folder · Jira key or URL · GitLab
 
 **Input**: task file / `DOCS_DIR` / Jira key / MR URL / PR URL (+ optional env, duration, test users, output folder) → **Output**: `<DOCS_DIR>/TEST-REPORT.md` (per-AC verdict from Jira / `plan.md` ACs, BEFORE on master/main vs AFTER on the MR, regression verdict) + `<DOCS_DIR>/test-artifacts/` + (on yes) one Jira evidence comment with all media attached.
 
-Load **feature-flow** (stage 8 Test), **docs-folder**, **jira-ticket**, **git-apis**, **env-chope**, **qa-evidence-testing** skills; also **opensearch-logs**, **postgres-query**, **integration-health**, web-exploration (workspace) when available. `qa-evidence-testing` owns the evidence rules, browser helpers, report template and Jira publisher; `env-chope` owns MR impact, the availability gate and all chope-card writes. This agent owns **linking, env selection, deploy sequencing, BEFORE/AFTER and the regression gate**.
+Load **feature-flow** (stage 8 Test), **docs-folder**, **jira-ticket**, **git-apis**, **env-chope**, **qa-evidence-testing**, **qa-evidence-comment** skills; also **opensearch-logs**, **postgres-query**, **integration-health**, web-exploration (workspace) when available. `qa-evidence-testing` owns the evidence rules, browser helpers and report template; `qa-evidence-comment` owns the Jira comment layout, the image audit gate and posting/updating the comment; `env-chope` owns MR impact, the availability gate and all chope-card writes. This agent owns **linking, env selection, deploy sequencing, BEFORE/AFTER and the regression gate**.
 
 `QS=.github/skills/qa-evidence-testing/scripts` · `CS=.github/skills/env-chope/scripts` · `OS=.github/skills/opensearch-logs/scripts` — run every networked script as `source ~/.zshenv && …` with escalation (guidelines Terminal table).
 
@@ -156,7 +156,10 @@ Write `<DOCS_DIR>/TEST-REPORT.md` from `$QS/report-template.md`, plus:
 
 ## Phase 9 — Publish (always ask; post only on yes)
 
-- Jira: qa-evidence-testing Phase 6 — manifest `jira-evidence.json` with one `acs[]` entry per AC (criterion, BEFORE evidence, AFTER evidence, explanation) + `regression[]`; every caption states what is on screen **and** what it proves (e.g. "BEFORE: error banner reproduces the reported bug" / "AFTER: same step now saves; DB row updated once"); comment opens with the AC summary table; `preview` → ask → `publish --confirmed`
+- Jira: **qa-evidence-comment** Procedure — manifest `<DOCS_DIR>/jira-comment.json`: AC summary table, then per AC one bordered panel **per case** (each BEFORE/AFTER run; grey BEFORE · green AFTER · blue regression) with Setup → Expected → Observed → numbered typed evidence → Case result, then *Why this proves it*; every caption states what is on screen **and** what it proves
+- Annotate BEFORE/AFTER form/state shots (qa-evidence-comment **Annotated screenshots**, `annotate.py`): red = BEFORE, green = AFTER, blue = regression; banner states the claim, a box frames the exact region, the in-box label states the observed value — the viewer sees what to look at without reading the caption
+- Image audit gate (mandatory, before preview): `audit-init` → open **every** image and confirm it shows the claimed thing — the right region in frame (e.g. the checkbox section, not the modal top), labels not cut off, cursor not covering the control, no identical "different" steps, no empty log table without a positive signal → fix/recapture (`-v2` names) until all `ok`; `render` refuses otherwise
+- `preview` → ask → `publish --confirmed` (new) or `update --comment-id <id> --confirmed` (existing comment; backs up the live body) → `verify` must report all panels + files rendered, 0 errors
 - No Jira key, or user also wants MR/PR evidence → separate ask: GitLab MR → upload images via `POST /projects/<id>/uploads` then one `/discussions` comment with the AC summary table; GitHub PR → text summary + report path only (no attachment API)
 - IF: `TASK_FILE` given → ask before ticking its verification checkboxes / linking the report
 
