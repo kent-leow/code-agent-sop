@@ -31,6 +31,7 @@ description: "Shared .docs/ work-folder resolver + naming convention: one folder
 | Artefact | Pattern | Rule |
 |---|---|---|
 | Investigation (investigate, investigate-apex) | `investigation-<kebab-topic>/` | 2–6 words naming **symptom + component** (e.g. `investigation-nparks-validation-403`, `investigation-status-push-draft-approved`); ≥1 word of ≥3 letters; ≤60 chars; **never** a hash, correlation/trace ID, UUID, or bare number — those go inside the report. Same topic re-investigated later → append `-YYYYMMDD` |
+| Understanding (understand-anything) | `understand-<kebab-topic>/` | 2–6 words naming the **subject** (e.g. `understand-licence-renewal-flow`); same ID/hash ban as investigations; re-asked later → refresh `tldr.md` in place |
 | Fix log | `fixes/fix-{YYYYMMDD-HHMMSS}-{kebab-name}.md` | one per issue batch |
 
 ### Validate
@@ -50,6 +51,7 @@ description: "Shared .docs/ work-folder resolver + naming convention: one folder
 ├── figma/                                 # figma-design-context cache
 ├── fixes/fix-{YYYYMMDD-HHMMSS}-{name}.md  # fix-task (one per issue batch)
 ├── investigation-<kebab-topic>/           # investigate → report.md, flowchart.mmd · investigate-apex → apex-report.md
+├── understand-<kebab-topic>/tldr.md       # understand-anything
 ├── cft-checklist[-<agency>].md            # cft-onboarding (suffix only when >1 agency)
 └── vulnerability/vulnerabilities-{YYYYMMDD}.md  # fix-vulnerabilities
 ```

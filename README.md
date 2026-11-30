@@ -166,6 +166,7 @@ monorepo/                    # Monorepo workspace variant
     ├── figma/               # Cached Figma assets
     ├── fixes/fix-{dt}-{name}.md        # Fix logs
     ├── investigation-<kebab-topic>/    # investigate / investigate-apex reports — symptom + component, never a hash/ID
+    ├── understand-<kebab-topic>/tldr.md  # understand-anything explainer
     ├── cft-checklist.md
     ├── env-chope/cleanup-*.sql  # Draft Flyway cleanup for choped env cards
     └── vulnerability/vulnerabilities-{date}.md
@@ -195,6 +196,7 @@ Root `.github/` and `.claude/` add:
 | `fix-vulnerabilities` | Fetch + fix GitLab security vulnerabilities |
 | `env-chope` | Chope/release DEV/QA/STAGING env cards on the MOLBLT Chope Env board from a GitLab MR (touched apps + Flyway) |
 | `testing-task` | Task / Jira / MR / PR → linked, env choped + deployed, BEFORE vs AFTER evidence (recording + screenshots + logs), regression gate, `TEST-REPORT.md`, Jira evidence comment on approval |
+| `understand-anything` | Explain anything (feature, flow, card, MR, data, logs, infra) for devs + PMs → `understand-<topic>/tldr.md`; read-only, pulls evidence from code, Jira/Confluence, GitLab, OpenSearch, Postgres, AWS, Figma, deploy timeline |
 | `figma-design-context` skill | Fetch design context from Figma REST API |
 | `jira-ticket` skill | Create/update Jira stories and sub-tasks; JQL issue search + Confluence CQL search (prior art) |
 | `opensearch-logs` skill | Read-only log search/count/aggregate/trace on MOLB OpenSearch (dev/qa/stg/prod; VPN) — used by `investigate` |

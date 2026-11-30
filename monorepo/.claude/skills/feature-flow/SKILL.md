@@ -1,6 +1,6 @@
 ---
 name: feature-flow
-description: "Shared map of the feature-development flow (intake → investigate → plan → spike → present → tasks → build → review → test → fix → close): what each stage proves, entry routing, exit gates, SUGGEST_NEXT (optional next-step suggestion), the skill registry (which skill serves which need, per profile) and the single story-point scale. Load from every flow agent: investigate, generate-plan, spike-plan, presentation-deck, generate-task, execute-task, git-review, git-fix-review, testing-task, fix-task."
+description: "Shared map of the feature-development flow (intake → investigate → plan → spike → present → tasks → build → review → test → fix → close): what each stage proves, entry routing, exit gates, SUGGEST_NEXT (optional next-step suggestion), the skill registry (which skill serves which need, per profile) and the single story-point scale. Load from every flow agent: investigate, generate-plan, spike-plan, presentation-deck, generate-task, execute-task, git-review, git-fix-review, testing-task, fix-task, understand-anything."
 ---
 
 # feature-flow
@@ -57,6 +57,7 @@ flowchart LR
 | Review someone's MR | 7 Review |
 | Verify a card / MR on dev/qa/staging | 8 Test |
 | Share findings with tech + non-tech audience | 4 Present |
+| Understand / explain anything (feature, flow, card, MR, data, logs, infra) — no fix wanted | understand-anything (side, before any stage) |
 
 ## SUGGEST_NEXT
 
@@ -86,6 +87,10 @@ flowchart LR
 | 8 Test | BLOCKED | resolve stated blocker, then testing-task again |
 | 9 Fix | MR green | testing-task `<DOCS_DIR>` (re-test) |
 | 9 Fix | cause still unclear | investigate `<DOCS_DIR>` |
+| Understand | explained | none — or generate-plan with `tldr.md` path if a change is wanted |
+| Understand | gap or bug found | investigate `<DOCS_DIR>` + `tldr.md` path |
+| Understand | change wanted | generate-plan with `tldr.md` path |
+| Understand | needs team discussion | presentation-deck `<DOCS_DIR>` |
 
 ## Skill Registry
 
@@ -116,7 +121,7 @@ Load a skill only when the step needs it. Profile: **all** = every variant · **
 | MR diff vs Jira AC | mr-evaluation | workspace | 7 |
 | Incident discussions | slack-search | workspace | 1 |
 
-Side workflows (outside the feature flow): apex-onboarding · cft-agency-onboarding (cft-onboarding) · env-chope (agent) · fix-vulnerabilities.
+Side workflows (outside the feature flow): understand-anything (agent, explain anything → `tldr.md`; uses any evidence skill above) · apex-onboarding · cft-agency-onboarding (cft-onboarding) · env-chope (agent) · fix-vulnerabilities.
 
 ### Availability
 
