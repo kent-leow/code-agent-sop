@@ -218,6 +218,57 @@ class AnnotateRecordingWindows(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0)
             self.assertIn("--out must differ from --video", r.stderr)
 
+    def test_ffmpeg_never_reads_callers_stdin(self):
+        # in a `while read` job loop, ffmpeg inheriting stdin swallows the remaining job lines
+        import unittest.mock as mock
+        with mock.patch.object(self.ann.subprocess, "run") as run:
+            self.ann.run(["ffmpeg", "-version"])
+        self.assertIs(run.call_args.kwargs.get("stdin"), subprocess.DEVNULL)
+
+
+class EvidenceAuditCoversRecordings(unittest.TestCase):
+    ec = load("evidence_comment", SKILLS / "qa-evidence-comment" / "scripts" / "evidence_comment.py")
+
+    def manifest(self, d):
+        files = []
+        for name in ("AC1-AFTER-x-ann.mp4", "AC1-AFTER-step1.png"):
+            p = os.path.join(d, name); Path(p).write_bytes(name.encode())
+            files.append((name, p, os.path.getsize(p)))
+        return {"acs": [{"id": "AC1", "cases": [{"phase": "AFTER", "title": "t", "evidence": [
+            {"file": "AC1-AFTER-x-ann.mp4", "caption": "Recording"},
+            {"file": "AC1-AFTER-step1.png", "caption": "Shot"}]}]}], "_files": files}
+
+    def test_audit_init_lists_recordings_and_keeps_their_verdict(self):
+        with tempfile.TemporaryDirectory() as d:
+            m, man = self.manifest(d), os.path.join(d, "m.json")
+            self.ec.audit_init(m, man)
+            rows = json.load(open(man + ".audit.json"))
+            self.assertEqual({r["file"] for r in rows}, {"AC1-AFTER-x-ann.mp4", "AC1-AFTER-step1.png"})
+            for r in rows:
+                r.update(verdict="ok", shows="viewed")
+            json.dump(rows, open(man + ".audit.json", "w"))
+            self.ec.audit_init(m, man)                    # re-run must not drop or reset the clip row
+            self.assertTrue(all(r["verdict"] == "ok" for r in json.load(open(man + ".audit.json"))))
+            self.ec.audit_gate(m, man)                    # passes
+
+    def test_gate_refuses_unaudited_or_changed_recording(self):
+        with tempfile.TemporaryDirectory() as d:
+            m, man = self.manifest(d), os.path.join(d, "m.json")
+            self.ec.audit_init(m, man)
+            rows = json.load(open(man + ".audit.json"))
+            for r in rows:
+                if r["file"].endswith(".png"):
+                    r.update(verdict="ok", shows="viewed")
+            json.dump(rows, open(man + ".audit.json", "w"))
+            with self.assertRaises(SystemExit):           # clip still todo
+                self.ec.audit_gate(m, man)
+            for r in rows:
+                r.update(verdict="ok", shows="viewed")
+            json.dump(rows, open(man + ".audit.json", "w"))
+            Path(m["_files"][0][1]).write_bytes(b"re-encoded")
+            with self.assertRaises(SystemExit):           # clip changed after its audit
+                self.ec.audit_gate(m, man)
+
 
 if __name__ == "__main__":
     unittest.main()

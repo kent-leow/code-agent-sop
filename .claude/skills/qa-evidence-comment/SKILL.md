@@ -71,13 +71,13 @@ Same colour / banner / boxes as the screenshots, so a viewer of the clip knows w
 
 1. Per recorded case: `python3 $D/annotate_recording.py --video <art>/<clip>.mp4 --spec <spec.json> --art <art> --steps <out1>,<out2>… --title "<case title>" --out <art>/<clip>-ann.mp4` — steps = the case's annotated shots that were taken **during that recording**, in order
 2. A step not found (best SSIM < 0.90) fails the run; a shot taken during another recording (e.g. a regression clip) → `--skip-missing`, and say in the caption that the clip has no box for it
-3. Audit gate: extract one frame from the middle of each printed step window (`ffmpeg -ss <t> -i <clip>-ann.mp4 -frames:v 1 …`), tile them, and open the sheet — box on the right region, label not over the text it describes, banner/colour match the case. Record the check in `<M>.audit.json` against the clip
+3. Audit gate: extract one frame from the middle of each printed step window (`ffmpeg -ss <t> -i <clip>-ann.mp4 -frames:v 1 …`), tile them (`-nostdin` inside shell loops), and open the sheet — box on the right region, label not over the text it describes, banner/colour match the case. `audit-init` lists the clip like an image: set its `shows` (steps checked) + `verdict: "ok"`; `render` refuses an unaudited or re-encoded clip
 4. Attach `<clip>-ann.mp4` in place of the plain trimmed clip; caption may say "annotated: banner + boxes per step"
 
 ## Procedure
 
 1. **Manifest** — write `<DOCS_DIR>/jira-comment.json` (schema in `$C` docstring) from `TEST-REPORT.md`; one `acs[].cases[]` entry per BEFORE/AFTER run; same-named files as in `test-artifacts/`
-2. **Audit (mandatory)** — `python3 $C audit-init --manifest <M> --art <DOCS_DIR>/test-artifacts` → for **every** listed image: open it (Read tool), compare with each claim, then set `shows` (what you actually saw) and `verdict: "ok"` in `<M>.audit.json`. Reject (`verdict: "bad"` + fix) when:
+2. **Audit (mandatory)** — `python3 $C audit-init --manifest <M> --art <DOCS_DIR>/test-artifacts` → for **every** listed image (and recording — via its frame sheet, see **Annotated recordings**): open it (Read tool), compare with each claim, then set `shows` (what you actually saw) and `verdict: "ok"` in `<M>.audit.json`. Reject (`verdict: "bad"` + fix) when:
    - the claimed area is not in frame (scrolled past, top/bottom of a modal instead of the field)
    - two "different" steps are byte-identical (`shasum`) or visually the same
    - a label, heading or value the caption relies on is cut off
@@ -86,7 +86,7 @@ Same colour / banner / boxes as the screenshots, so a viewer of the clip knows w
    - the caption claims more than the image shows
    - a BEFORE/AFTER form/state shot is not annotated, or its colour/banner contradicts the case (green on a BEFORE)
    - a recording attached without its `-ann` version, or an annotated clip whose box sits on the wrong screen
-   Re-captured or edited images reset to `todo` automatically (sha256 changes). Never mark `ok` without viewing.
+   Re-captured or edited images / re-encoded clips reset to `todo` automatically (sha256 changes). Never mark `ok` without viewing.
 3. **Render** — `python3 $C render --manifest <M> --art … --out <DOCS_DIR>/jira-comment/<name>.wiki` → refuses on missing files/captions or any unaudited image
 4. **Preview** — `python3 $C preview …` (read-only) → files to upload, name conflicts, comment text
 5. **Ask** (AskUserQuestion, standalone): issue key, new comment vs update of comment `<id>`, files to upload, verdict → options **Post/Update** · **Show the comment first** · **Don't post**. An explicit user request to fix/update that comment counts as the yes

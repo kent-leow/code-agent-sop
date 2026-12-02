@@ -36,7 +36,8 @@ def ffmpeg() -> str:
 
 
 def run(cmd):
-    return subprocess.run(cmd, capture_output=True, text=True)
+    # stdin=DEVNULL: ffmpeg otherwise reads stdin and swallows the caller's input (e.g. a `while read` job list)
+    return subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL)
 
 
 def probe(ff: str, video: str) -> tuple[float, float]:

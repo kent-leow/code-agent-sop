@@ -5,7 +5,7 @@ Layout: header bullets → verdict → AC summary table → legend → per AC: h
 panel PER CASE (grey BEFORE / green AFTER / blue regression), each holding Setup → Expected → Observed →
 numbered typed Evidence → Case result → then "Why this proves it". ACs are separated by a horizontal rule.
 
-  audit-init --manifest M --art DIR                 write/refresh M.audit.json (one row per image to check)
+  audit-init --manifest M --art DIR                 write/refresh M.audit.json (one row per image / recording to check)
   render     --manifest M --art DIR [--out F]       validate (files, captions, audit) → wiki markup
   preview    --manifest M --art DIR                 render + read-only issue check (uploads, conflicts)
   publish    --manifest M --art DIR --confirmed     upload missing files, POST one new comment
@@ -14,9 +14,10 @@ numbered typed Evidence → Case result → then "Why this proves it". ACs are s
   verify     --manifest M --art DIR --comment-id N  read-only: rendered body has every panel + attachment,
                                                     no render errors
 
-Audit gate (non-negotiable): every image referenced must have an entry in M.audit.json with
-verdict "ok", a non-empty "shows" (what the reviewer actually saw), and the image's sha256 at audit time.
-Changing an image after its audit invalidates it. The audit is filled by the agent after VIEWING each image.
+Audit gate (non-negotiable): every image AND recording referenced must have an entry in M.audit.json with
+verdict "ok", a non-empty "shows" (what the reviewer actually saw), and the file's sha256 at audit time.
+Changing a file after its audit invalidates it. The audit is filled by the agent after VIEWING each image /
+a frame sheet of each annotated recording (one mid-window frame per annotated step).
 
 Manifest (JSON):
 {
@@ -51,6 +52,7 @@ import jira_publish as jp  # noqa: E402  (api, esc, upload_file, env, die)
 
 IMG = (".png", ".jpg", ".jpeg", ".gif", ".webp")
 VIDEO = (".mp4", ".webm", ".mov")
+AUDITED = IMG + VIDEO  # every file a viewer looks at passes the audit gate
 PHASE = {  # titleBGColor, borderColor, label
     "BEFORE": ("#DFE1E6", "#6B778C", "BEFORE (default branch)"),
     "AFTER": ("#E3FCEF", "#36B37E", "AFTER (MR)"),
@@ -137,7 +139,7 @@ def audit_init(m: dict, manifest: str) -> None:
         old = {r["file"]: r for r in json.load(open(path))}
     claims: dict[str, list[str]] = {}
     for where, ev in all_evidence(m):
-        if ev["file"].lower().endswith(IMG):
+        if ev["file"].lower().endswith(AUDITED):
             claims.setdefault(ev["file"], []).append(f"{where}: {ev['caption']}")
     rows = []
     for name, p, _ in m["_files"]:
@@ -151,7 +153,7 @@ def audit_init(m: dict, manifest: str) -> None:
                      "sha256": sha(p)})
     json.dump(rows, open(path, "w"), indent=2, ensure_ascii=False)
     todo = [r["file"] for r in rows if r["verdict"] != "ok"]
-    print(f"{path}: {len(rows)} images, {len(todo)} to audit")
+    print(f"{path}: {len(rows)} images/recordings, {len(todo)} to audit")
     for f in todo:
         print(f"  todo {f}")
 
@@ -159,11 +161,11 @@ def audit_init(m: dict, manifest: str) -> None:
 def audit_gate(m: dict, manifest: str) -> None:
     path = audit_path(manifest)
     if not os.path.exists(path):
-        die(f"no audit file {path} — run audit-init, VIEW every image, fill 'shows' + verdict 'ok'")
+        die(f"no audit file {path} — run audit-init, VIEW every image / recording frame sheet, fill 'shows' + verdict 'ok'")
     rows = {r["file"]: r for r in json.load(open(path))}
     bad = []
     for name, p, _ in m["_files"]:
-        if not name.lower().endswith(IMG):
+        if not name.lower().endswith(AUDITED):
             continue
         r = rows.get(name)
         if not r:
@@ -171,9 +173,9 @@ def audit_gate(m: dict, manifest: str) -> None:
         elif r.get("sha256") != sha(p):
             bad.append(f"{name}: changed since audit — view it again")
         elif r.get("verdict") != "ok" or not r.get("shows", "").strip():
-            bad.append(f"{name}: verdict '{r.get('verdict')}' — fix or replace the image, it must show what the caption claims")
+            bad.append(f"{name}: verdict '{r.get('verdict')}' — fix or replace the file, it must show what the caption claims")
     if bad:
-        die("image audit not passed:\n  " + "\n  ".join(bad))
+        die("evidence audit not passed:\n  " + "\n  ".join(bad))
 
 
 def evidence_block(items: list[dict]) -> list[str]:
