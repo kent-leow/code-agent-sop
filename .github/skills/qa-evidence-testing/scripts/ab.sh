@@ -34,11 +34,19 @@ step() { local id=$1 n=$2 what=$3 obs=$4; shift 4
          echo "$id step$n $what: $obs"; shot "$id-step$n-$what" "$@"
          echo "$(date -u +%FT%TZ)	$id	step$n	$what	$obs" >> "$QA_ART/steps.tsv"; }
 
-# ac_begin AC2-AFTER rename-new-name  → AC2-AFTER.start (UTC) + starts AC2-AFTER-rename-new-name.mp4
-ac_begin() { [ -n "${QA_ART:-}" ] || { die "QA_ART not set"; return 1; }; mkdir -p "$QA_ART"
+# ac_begin AC2-AFTER rename-new-name  → AC2-AFTER.start (UTC) + records raw/AC2-AFTER-rename-new-name.mp4
+# ac_end AC2-AFTER                    → stops video, writes AC2-AFTER.end, then trim_recording.py cuts idle gaps
+#                                       into AC2-AFTER-rename-new-name.mp4 (the evidence file); raw/ keeps the capture
+_QA_S="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+ac_begin() { [ -n "${QA_ART:-}" ] || { die "QA_ART not set"; return 1; }; mkdir -p "$QA_ART/raw"
              date -u +%Y-%m-%dT%H:%M:%SZ > "$QA_ART/$1.start"
-             ab record start "$QA_ART/$1-$2.mp4" --cursor 2>&1 | tail -1; }
-ac_end()   { ab record stop 2>&1 | tail -1; date -u +%Y-%m-%dT%H:%M:%SZ > "$QA_ART/$1.end"; }
+             _AC_REC="$1-$2.mp4"
+             ab record start "$QA_ART/raw/$_AC_REC" --cursor 2>&1 | tail -1; }
+ac_end()   { ab record stop 2>&1 | tail -1; date -u +%Y-%m-%dT%H:%M:%SZ > "$QA_ART/$1.end"
+             [ -n "${_AC_REC:-}" ] || return 0
+             python3 "$_QA_S/trim_recording.py" "$QA_ART/raw/$_AC_REC" "$QA_ART/$_AC_REC" \
+               || { cp "$QA_ART/raw/$_AC_REC" "$QA_ART/$_AC_REC"; echo "WARN: trim failed — untrimmed $_AC_REC kept as evidence" >&2; }
+             unset _AC_REC; }
 
 # ---- GoBiz dashboard (dev) specifics -------------------------------------------------------
 # Mockpass is gated by an Agency Portal session: Government Email → System Admin.

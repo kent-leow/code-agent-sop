@@ -31,6 +31,7 @@ Case results: `PASS` · `FAIL` · `OLD` (old behaviour confirmed — BEFORE) · 
 ## Evidence rules
 
 - Every case lists its own evidence, even if a file is reused in another case. Order: recording → form/step screenshots → result screenshot → log/DB screenshot → inbox PDF
+- Recordings attached are the **trimmed** clips (qa-evidence-testing `ac_end` / `trim_recording.py`: idle gaps cut, real frames only) — never the `raw/` capture; a clip with multi-second frozen gaps between steps → trim it first (`trim_recording.py RAW OUT`, new name e.g. `-fast` if already attached). Caption may say "idle gaps trimmed"
 - Caption = **what is on screen + what it proves**. If the image was re-staged (re-captured later to show a state clearly), say so in the caption and point to the record that proves the submitted value (DB row, log line)
 - A form/toggle/checkbox claim needs a screenshot of **that region**: scroll the scroll container (not the window) so the field, its heading and its neighbours are in view; move the cursor away (`ab mouse move 1700 950`); never rely on "modal top" or "bottom" shots
 - An absence claim (BEFORE has no X) needs a screenshot of **where X would be** (between the neighbouring fields), ideally annotated, plus the DOM fact (e.g. `0 checkboxes`) in the observed bullets

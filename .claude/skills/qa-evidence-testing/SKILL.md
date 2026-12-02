@@ -26,6 +26,7 @@ The unit of proof is the **acceptance criterion**. No test-case or scenario numb
 | verdict | ✅ / ❌ / ⏭ + **Why this proves it**: one or two sentences linking BEFORE vs AFTER evidence to the AC's Then |
 
 - Screenshot **after** the result is visible; recording covers login → steps → logout
+- Recordings stay watchable: `ac_end` runs `scripts/trim_recording.py` on the raw capture (`raw/<id>-<slug>.mp4`) → evidence `<id>-<slug>.mp4` with still stretches capped at 1.0 s, motion ×2, result frame held 1.5 s. Real frames only — nothing synthesised, every visual change kept in order; the end frame must match the raw (SSIM ≥ 0.98) or the untrimmed file is kept with a `WARN`. Never hand-stitch screenshots into a video. Re-trimming an already-published clip → new name (`-fast`)
 - Screenshot the region the claim is about: scroll the dialog's scroll container (not `window`) until the field, its heading and its neighbours are in frame; move the cursor off the control (`ab mouse move 1700 950`); two steps that should differ must not be byte-identical (`shasum`) — the qa-evidence-comment audit gate rejects these
 - Keep the raw form/state shots (`v2/raw-<state>.png`); before publishing they are annotated per qa-evidence-comment **Annotated screenshots** — red banner + box for BEFORE (where the feature is missing / the bug shows), green for AFTER (the new control + its observed value), same crop across a step series
 - An AC with several conditions (e.g. valid + invalid input) → one run per condition under the same AC: id `AC<n>-<PHASE>-<condition>` (e.g. `AC2-AFTER-invalid-uen`); still reported under AC<n>
@@ -80,7 +81,7 @@ step AC1-AFTER 1 dashboard "$(header)"     # screenshot + echo observed value
 ab open "$DASHBOARD_URL/profile" >/dev/null; idle
 step AC1-AFTER 2 profile "$(field 'Official Company Name')" --full
 logout_ui; step AC1-AFTER 3 logged-out "$(ab get url)"
-ac_end AC1-AFTER                           # stops video, writes AC1-AFTER.end
+ac_end AC1-AFTER                           # stops video, writes AC1-AFTER.end, trims idle gaps → AC1-AFTER-rename-new-name.mp4
 ```
 
 - Verify each step actually happened (URL/text changed) before screenshotting; a helper that "succeeds" on a missing ref is a false pass.

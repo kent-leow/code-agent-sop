@@ -150,5 +150,36 @@ class JiraScriptsNoArgvSecrets(unittest.TestCase):
                     self.assertNotIn(SECRET, r.stdout + r.stderr)
 
 
+class TrimRecordingTiming(unittest.TestCase):
+    path = SKILLS / "qa-evidence-testing" / "scripts" / "trim_recording.py"
+    trim = load("trim_recording", path)
+
+    def test_still_gap_capped_motion_sped_result_held(self):
+        # 0 -> 0.2 motion, 0.2 -> 5.2 idle wait, 5.2 -> 5.3 motion, 5.3 last (result)
+        d = self.trim.retime([0.0, 0.2, 5.2, 5.3], 9.0, still_cap=1.0, motion_speed=2.0, hold=1.5)
+        self.assertEqual(len(d), 4)                      # every distinct frame kept
+        self.assertAlmostEqual(d[0], 0.1)
+        self.assertAlmostEqual(d[1], 1.0)
+        self.assertAlmostEqual(d[2], 0.05)
+        self.assertAlmostEqual(d[3], 1.5)
+
+    def test_short_still_not_stretched_and_min_frame(self):
+        d = self.trim.retime([0.0, 0.8, 0.801], 2.0, still_cap=1.0, motion_speed=2.0, hold=1.5)
+        self.assertAlmostEqual(d[0], 0.8)                # under the cap → real length
+        self.assertAlmostEqual(d[1], 1 / 30)             # never below one output frame
+
+    def test_no_frames_refused(self):
+        with self.assertRaises(ValueError):
+            self.trim.retime([], 1.0, 1.0, 2.0, 1.5)
+
+    def test_refuses_overwriting_raw(self):
+        with tempfile.TemporaryDirectory() as d:
+            raw = os.path.join(d, "x.mp4"); Path(raw).write_bytes(b"")
+            r = subprocess.run([sys.executable, str(self.path), raw, raw], capture_output=True, text=True,
+                               env=clean_env())
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("OUT must differ from RAW", r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
