@@ -181,5 +181,43 @@ class TrimRecordingTiming(unittest.TestCase):
             self.assertIn("OUT must differ from RAW", r.stderr)
 
 
+class AnnotateRecordingWindows(unittest.TestCase):
+    path = SKILLS / "qa-evidence-comment" / "scripts" / "annotate_recording.py"
+    ann = load("annotate_recording", path)
+
+    def test_window_is_contiguous_run_around_best(self):
+        best, a, b = self.ann.window([0.5, 0.97, 0.99, 1.0, 0.98, 0.6, 0.99], 0.9)
+        self.assertEqual((best, a, b), (1.0, 1, 4))      # later 0.99 is a different run → not joined
+
+    def test_window_absent_step(self):
+        self.assertEqual(self.ann.window([0.5, 0.8], 0.9)[1:], (None, None))
+        self.assertEqual(self.ann.window([], 0.9)[1:], (None, None))
+
+    def test_plan_freezes_short_screen_instead_of_overlapping_next(self):
+        wins = self.ann.plan([{"name": "s2", "a": 30, "b": 60}, {"name": "s1", "a": 0, "b": 40}], 30, 1.0)
+        s1, s2 = wins                                     # sorted by start
+        self.assertEqual(s1["b"], 29)                     # clipped before the next step's first frame
+        self.assertEqual(s1["hold"], 0)                   # 30 frames = 1.0 s already
+        self.assertEqual(s2["hold"], 0)
+        short = self.ann.plan([{"name": "a", "a": 10, "b": 19}, {"name": "b", "a": 20, "b": 80}], 30, 1.0)
+        self.assertEqual(short[0]["hold"], 20)            # 10 frames on screen → frozen 20 more on its last frame
+        self.assertEqual(short[0]["loop_start"], 19)
+        self.assertAlmostEqual(short[0]["t1"], 40 / 30)
+        self.assertAlmostEqual(short[1]["t0"], 40 / 30)   # next step shifted by the freeze, no overlap
+        self.assertEqual(short[1]["loop_start"], 80 + 20)
+
+    def test_plan_refuses_two_steps_on_same_frames(self):
+        with self.assertRaises(ValueError):
+            self.ann.plan([{"name": "a", "a": 5, "b": 9}, {"name": "b", "a": 5, "b": 9}], 30, 1.0)
+
+    def test_refuses_overwriting_input(self):
+        with tempfile.TemporaryDirectory() as d:
+            v = os.path.join(d, "x.mp4"); Path(v).write_bytes(b"")
+            r = subprocess.run([sys.executable, str(self.path), "--video", v, "--spec", v, "--art", d, "--steps", "s",
+                                "--title", "t", "--out", v], capture_output=True, text=True, env=clean_env())
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("--out must differ from --video", r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
