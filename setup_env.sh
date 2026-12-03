@@ -65,8 +65,8 @@ add_var slack SLACK_TOKEN secret 1 "" "Slack token" "Used by the monorepo slack-
 TOP_GROUPS=${#G_ID[@]}
 
 # PostgreSQL: must match postgres-query/scripts/pg_query.py (DBS, ENVS, FIELDS, REQUIRED) — enforced by tests.
-PG_DBS=(LICENCE AGENCY_PORTAL FORMBUILDER ONBOARDING_PORTAL PAYMENT COMPANY_PROFILE)
-PG_NAMES=(licence agency-portal formbuilder onboarding-portal payment company-profile)
+PG_DBS=(LICENCE AGENCY_PORTAL FORMBUILDER ONBOARDING_PORTAL PAYMENT COMPANY_PROFILE HSCODECHECKER)
+PG_NAMES=(licence agency-portal formbuilder onboarding-portal payment company-profile hscodechecker)
 PG_ENVS=(DEV QA STG PROD)
 for ((d = 0; d < ${#PG_DBS[@]}; d++)); do
   for e in "${PG_ENVS[@]}"; do
