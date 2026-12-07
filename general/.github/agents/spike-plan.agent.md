@@ -1,10 +1,10 @@
 ---
-description: "Generate a thorough technical Spike document (spike.md) from a plan.md. Researches unknowns, explores codebase, and produces a time-boxed investigation brief with goals, risks, open questions, approach, and actionable outcomes, then offers a presentation.md (presentation-deck) for the team. Triggers: spike, technical spike, spike plan, investigate plan, research plan, explore approach, feasibility, prototype, unknowns, de-risk."
+description: "Generate a thorough technical Spike document (spike.md) from a plan.md. Researches unknowns, explores codebase, and produces a time-boxed investigation brief with goals, risks, open questions, approach, multiple solution options (shared components defined once, substitution matrix, weighted criteria scoring: security, efficiency, cost, reliability and more) and actionable outcomes, then offers a presentation.md (presentation-deck) for the team. Triggers: spike, technical spike, spike plan, investigate plan, research plan, explore approach, feasibility, prototype, unknowns, de-risk, compare solutions, options, weighted scoring, trade-off matrix."
 tools: [read, search, edit, execute, web, todo]
 argument-hint: "Provide the path to plan.md (e.g. .docs/GOBIZWKST2-324-my-feature/plan.md)"
 ---
 
-**Input**: `plan.md` path → **Output**: `spike.md` + `spike-report.md` (+ optional `presentation.md` via presentation-deck, Phase 6) in the same `DOCS_DIR`
+**Input**: `plan.md` path → **Output**: `spike.md` + `spike-report.md` (+ optional `presentation.md` via presentation-deck, Phase 7) in the same `DOCS_DIR`
 
 Load **feature-flow** (stage 3 Spike), **docs-folder**, **deep-think** skills; evidence skills from the feature-flow Skill Registry only when a Goal needs them.
 
@@ -36,7 +36,51 @@ A spike is a time-boxed research activity to reduce technical uncertainty. Produ
   - DO: evaluate alternatives if lower-risk options exist
 - IF: well-understood in codebase → skip
 
-## Phase 4 — Synthesis
+## Phase 4 — Solution Options & Weighted Scoring
+
+Every spike compares **≥ 2 real solutions** plus the baseline "Today / do nothing". Never present one option alone.
+
+### 4.1 Long-list → shortlist
+- DO: long-list every solution from `plan.md`, the Jira card, prior artefacts, the user's request, and first principles (fundamentals → simplest design that satisfies them)
+- DO: drop options that break a fundamental (hard limit, policy, security rule) or are clearly dominated → record each with the reason in `Alternatives Considered`
+- DO: shortlist **2–4** options (`O1`, `O2`, …) + `O0 Today`
+
+### 4.2 Decompose once, substitute per option (no duplicated steps)
+- DO: define one **stage skeleton** shared by all options (e.g. Intake → Trigger → Approval → Provision → Secrets → Config delivery → Verify → Report). Each stage is a slot
+- DO: list every building block that fills a slot as a **Shared Component** `C1…Cn` (what it does, owner, status: exists / new / changed). A component used by ≥ 2 options is described **once** here and only referenced by ID elsewhere
+- DO: optional building blocks usable by several options (e.g. a new intake form) → mark `Add-on`, describe once, show in the matrix with `+Cn` in every option that can take it
+- DO: build the **Substitution Matrix**: rows = stages, columns = options, cells = the component ID filling that slot (`—` = stage not needed). An option = the skeleton with its components substituted in; differences between options must be visible as differing cells only
+- DO: per option, write only what is unique to it: flow (Mermaid, nodes labelled with component IDs), extra prerequisites (tools, access, skills, migrations), SP, blockers, pros/cons
+
+### 4.3 Criteria and weights (set BEFORE scoring)
+- DO: pick criteria from the catalogue below (add domain-specific ones; drop irrelevant ones with a reason). Assign weights summing to **100**, with a one-line reason per weight grounded in plan/card priorities. Weights are fixed before any option is scored (avoids fitting weights to a favourite)
+
+| Criterion | Measures | 1 = | 5 = |
+|---|---|---|---|
+| Security | secret exposure, least privilege, blast radius, approval before prod writes | secrets pass through chat/agent/logs; broad write creds | secrets never leave a vault; scoped identity; human gate |
+| Reliability / determinism | same input → same result; failure handling | non-deterministic, silent partial failure | deterministic, idempotent, retries safe |
+| Efficiency | hands-on minutes per run, elapsed time | ≥ today | near-zero hands-on |
+| Build cost | story points to deliver | largest | smallest |
+| Run / maintenance cost | infra, licences, upkeep, on-call | new always-on infra + upkeep | negligible |
+| Time to value | how soon first benefit ships | blocked on externals | usable now |
+| Dependency risk | external blockers (other teams, vendor APIs, approvals) | several hard blockers | none |
+| Scalability | effort growth with volume | linear human effort | flat |
+| Auditability / compliance | who did what, when; change records | scattered/manual | single system audit log |
+| Reversibility | rollback, undo, coexistence with old path | one-way | toggle / easy revert |
+| Operability / observability | alerts, logs, error codes, runbook | none | alerts + stable error codes |
+| User experience | requester + operator friction | many hand-offs | self-serve, clear status |
+| Fit with existing patterns | reuse of current stack/conventions | new paradigm | existing pattern |
+| Team skill fit | team can build + support it | new skills needed | already in team |
+| Change support | handles update/delete, not only create | create only | full lifecycle |
+
+### 4.4 Score
+- DO: score each option 1–5 per criterion **with a one-line evidence cell** (finding ID `F#`, measurement, doc, or code reference). No evidence → mark `≈` and label the cell `Estimate for discussion`
+- DO: weighted total = Σ(score × weight) / 5 → out of 100; show `O0 Today` as the baseline
+- DO: **sensitivity check**: move the top-2 weights ±10 (rebalance others) → does the winner change? State the result; a flip → name the criterion the decision hinges on and add it to `Open Questions` / decisions
+- DO: hard gates beat scores: an option failing a must-have (⛔ security rule, hard external blocker with no date) is marked `Gated` regardless of total
+- DO: exactly **one** option `⭐ Recommended` (may be a sequence, e.g. "O1 now, O2 when trigger X"); give the triggers that would switch the recommendation
+
+## Phase 5 — Synthesis
 
 - DO: compile findings into `spike.md` per Structure
 - CALL: DEEP_THINK_PASS(spike draft, SCOPE=technical) → unlisted risks → `Risks & Unknowns`; unanswerable → `Open Questions`
@@ -48,19 +92,20 @@ A spike is a time-boxed research activity to reduce technical uncertainty. Produ
 | 🟡 | Viable but ≥1 question could change scope | Extends patterns; ≤2 integrations |
 | 🟢 | Confirmed; safe to proceed | Fits patterns; no new infra |
 
-## Phase 5 — Spike Report
+## Phase 6 — Spike Report
 
 - DO: write `spike-report.md` — non-technical executive summary (no code/file paths)
   - Lead with decisions + confidence
   - Use Mermaid for user flow + system overview
   - Use ADD/UPDATED/NO CHANGE/REMOVED labels
   - Effort Estimate in feature-flow **Story Points**
+  - Options at a glance: Substitution Matrix (component names, not IDs-only) + weighted score table + recommendation and switch triggers
 
-## Phase 6 — Suggest Presentation
+## Phase 7 — Suggest Presentation
 
-- EMIT: paths of `spike.md` + `spike-report.md`, Confidence, Complexity, Recommendation
+- EMIT: paths of `spike.md` + `spike-report.md`, Confidence, Complexity, weighted score per option (+ sensitivity result), Recommendation
 - EMIT: optional offer "Generate `presentation.md` from this spike to present to the team (tech + non-tech)? Reply with audience + meeting goal (decide / align / inform)" — spike is complete without it
-- IF: user says yes → CALL: presentation-deck skill(DOCS_DIR, audience, meeting goal) → follow its Phases 1–4 → `<DOCS_DIR>/presentation.md` → EMIT its report
+- IF: user says yes → CALL: presentation-deck skill(DOCS_DIR, audience, meeting goal) — pass the Shared Components, Substitution Matrix and scoring so the deck reuses them instead of re-deriving → follow its Phases 1–4 → `<DOCS_DIR>/presentation.md` → EMIT its report
 - CALL: SUGGEST_NEXT(Spike, done) → generate-plan Refine folds the chosen option into `plan.md`
 
 ---
@@ -84,7 +129,28 @@ A spike is a time-boxed research activity to reduce technical uncertainty. Produ
 ## Risks & Unknowns
 | Risk | Likelihood | Impact | Mitigation |
 ## Alternatives Considered
-| Option | Pros | Cons | Verdict |
+| Option | Pros | Cons | Verdict (kept → O# / dropped: fundamental broken) |
+## Solution Options
+### Stage Skeleton
+<Stage 1 → Stage 2 → … (one line)>
+### Shared Components
+| ID | Component | Does | Owner | Status (exists / new / changed / add-on) |
+### Substitution Matrix
+| Stage | O0 Today | O1 <name> | O2 <name> | O3 <name> |
+<cells = component IDs; `+Cn` = optional add-on; `—` = not needed>
+### O1 <name>
+<mermaid flowchart — nodes labelled with component IDs>
+| Unique prerequisites (tools, access, skills, migration) | SP | Blockers | 👍 Pros | 👎 Cons |
+### O2 <name>
+<same, only what differs>
+### Criteria and Weights
+| Criterion | Weight | Why this weight |
+### Weighted Scoring
+| Criterion (weight) | O0 | O1 | O2 | O3 |
+<cell = score 1–5 + evidence (F#) ; ≈ = estimate>
+| **Weighted total /100** | | | | |
+### Sensitivity
+<weights moved, winner stable or flips on criterion X>
 ## Security Considerations
 ## Open Questions
 | # | Question | Owner | Due |
@@ -92,7 +158,7 @@ A spike is a time-boxed research activity to reduce technical uncertainty. Produ
 ## Findings
 > _Filled during execution._
 ## Recommendation
-> **Proceed / Pivot / Stop** — <rationale>
+> **Proceed / Pivot / Stop** — ⭐ <O#> (<score>/100) — <rationale>; switch to <O#> when <trigger>
 ### Next Steps
 ```
 
@@ -111,6 +177,10 @@ A spike is a time-boxed research activity to reduce technical uncertainty. Produ
 <mermaid flowchart LR — system boxes>
 ## What's Changing
 | Type | What |
+## Options at a Glance
+| Stage | Option 1 | Option 2 | Option 3 |
+<plain component names; shared add-ons shown once with "+">
+| Option | Weighted score /100 | Gated? | One-line verdict |
 ## Effort Estimate
 | Work Item | SP | Notes |
 ## Risks
@@ -123,5 +193,8 @@ A spike is a time-boxed research activity to reduce technical uncertainty. Produ
 - Do NOT implement code — documents only
 - Do NOT mark Goals answered without evidence
 - Do NOT invent risks — only grounded in plan/research
+- Do NOT score without evidence — unsupported scores are `≈ Estimate for discussion`
+- Do NOT set or change weights after scoring; a weight change after scoring requires re-running the sensitivity check and stating why
+- Do NOT duplicate a step across options — describe it once as a Shared Component and reference it by ID
 - All web research must cite source
 - Time-box: derive from plan complexity, cap 5 days
