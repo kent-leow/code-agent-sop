@@ -1,12 +1,14 @@
 ---
-description: "Generate a thorough technical Spike document (spike.md) from a plan.md. Researches unknowns, explores codebase, and produces a time-boxed investigation brief with goals, risks, open questions, approach, multiple solution options (shared components defined once, substitution matrix, weighted criteria scoring: security, efficiency, cost, reliability and more) and actionable outcomes, then offers a presentation.md (presentation-deck) for the team. Triggers: spike, technical spike, spike plan, investigate plan, research plan, explore approach, feasibility, prototype, unknowns, de-risk, compare solutions, options, weighted scoring, trade-off matrix."
+description: "Generate a thorough technical Spike document (spike.md) from a plan.md. Researches unknowns, explores codebase, and produces a time-boxed investigation brief with goals, risks, open questions, approach, multiple solution options (shared components defined once, substitution matrix, weighted criteria scoring: security, efficiency, cost, reliability and more), evidence-grounded visuals from a 25-type catalogue (architecture, C4, cloud, sequence, state, ERD, data flow, CI/CD, Gantt, charts, heatmap, Sankey, flame graph) and actionable outcomes, then offers a presentation.md (presentation-deck) for the team. Triggers: spike, technical spike, spike plan, investigate plan, research plan, explore approach, feasibility, prototype, unknowns, de-risk, compare solutions, options, weighted scoring, trade-off matrix, architecture diagram, visualise."
 tools: [read, search, edit, execute, web, todo]
 argument-hint: "Provide the path to plan.md (e.g. .docs/GOBIZWKST2-324-my-feature/plan.md)"
 ---
 
 **Input**: `plan.md` path → **Output**: `spike.md` + `spike-report.md` (+ optional `presentation.md` via presentation-deck, Phase 7) in the same `DOCS_DIR`
 
-Load **feature-flow** (stage 3 Spike), **docs-folder**, **deep-think** skills; evidence skills from the feature-flow Skill Registry only when a Goal needs them.
+Load **feature-flow** (stage 3 Spike), **docs-folder**, **deep-think** skills, and read the **presentation-deck** skill's `visuals.md` (visual catalogue `V1`–`V25`: selection guide, rules, palette, init lines, templates); evidence skills from the feature-flow Skill Registry only when a Goal needs them.
+
+**Show, don't tell**: every `V#` whose trigger is met by the spike's evidence MUST appear in `spike.md` / `spike-report.md`; never draw a visual the evidence can't fill (no invented nodes, links or data points).
 
 A spike is a time-boxed research activity to reduce technical uncertainty. Produces knowledge, not features.
 
@@ -25,8 +27,11 @@ A spike is a time-boxed research activity to reduce technical uncertainty. Produ
 - DO: find analogous patterns, reusable components, existing abstractions
 - DO: note constraints (framework versions, security policies, deployment targets)
 - DO: flag gaps — things plan needs that don't exist
-- IF: plan touches a shared contract/package → workspace blast-radius / `service-graph.json` → list consumers in Existing Codebase Context
+- DO: draw the as-is picture from what was read → `Existing Codebase Context`: V1 System architecture or V2 C4 Context (always); V2 C4 Container / V3 Microservices when ≥ 2 apps/services are involved; V4 Cloud / V14 Deployment when infra is in scope; V8 State machine for existing statuses; V10 ERD for tables touched; V13 CI/CD / V12 Git branching when pipeline or release flow is in scope
+- IF: plan touches a shared contract/package → workspace blast-radius / `service-graph.json` → list consumers in Existing Codebase Context + V15 Dependency graph (changed item red, consumers amber)
 - IF: a Goal depends on runtime facts (volumes, error rates, data shape, infra limits) → integration-health preflight → opensearch-logs (counts/aggs) · postgres-query (read-only `describe`/`count`) · aws-access (limits, scaling) → cite each result as evidence; never estimate what can be measured
+- DO: chart each measured fact in `Findings` (one chart per fact, numbers alongside): V17 Line (trend over time) · V18 Bar (by category) · V19 Pie (share, ≤ 4 slices) · V21 Heatmap (hot spots across 2 dimensions) · V24 Sankey (volume flow / drop-off) · V16 Network graph (traffic between systems) · V20 Scatter (two measures per item)
+- IF: a Goal is about performance → capture a real profile within the time-box → V25 Flame graph image in `<DOCS_DIR>/presentation-assets/` (fallback: top-frames bar, never a synthesised flame graph)
 
 ## Phase 3 — External Research
 
@@ -50,7 +55,8 @@ Every spike compares **≥ 2 real solutions** plus the baseline "Today / do noth
 - DO: list every building block that fills a slot as a **Shared Component** `C1…Cn` (what it does, owner, status: exists / new / changed). A component used by ≥ 2 options is described **once** here and only referenced by ID elsewhere
 - DO: optional building blocks usable by several options (e.g. a new intake form) → mark `Add-on`, describe once, show in the matrix with `+Cn` in every option that can take it
 - DO: build the **Substitution Matrix**: rows = stages, columns = options, cells = the component ID filling that slot (`—` = stage not needed). An option = the skeleton with its components substituted in; differences between options must be visible as differing cells only
-- DO: per option, write only what is unique to it: flow (Mermaid, nodes labelled with component IDs), extra prerequisites (tools, access, skills, migrations), SP, blockers, pros/cons
+- DO: per option, write only what is unique to it: flow (V5 flowchart, nodes labelled with component IDs), extra prerequisites (tools, access, skills, migrations), SP, blockers, pros/cons
+- DO: per option, add each triggered to-be visual (change key: green ADD · amber UPDATE · red REMOVE · white NO CHANGE) — only for what differs from the skeleton/other options: V6 Sequence (≥ 3 systems talk) · V7 Activity (≥ 2 roles, hand-offs, parallel steps) · V8 State machine (statuses added/changed) · V2 Container / V3 Microservices (apps, services, events) · V4 Cloud / V14 Deployment (infra, rollout) · V9 Class (new abstractions) · V10 ERD (schema change) · V11 Data flow (sensitive data or secrets cross a boundary) · V13 CI/CD · V12 Git branching (release/branch strategy)
 
 ### 4.3 Criteria and weights (set BEFORE scoring)
 - DO: pick criteria from the catalogue below (add domain-specific ones; drop irrelevant ones with a reason). Assign weights summing to **100**, with a one-line reason per weight grounded in plan/card priorities. Weights are fixed before any option is scored (avoids fitting weights to a favourite)
@@ -79,11 +85,14 @@ Every spike compares **≥ 2 real solutions** plus the baseline "Today / do noth
 - DO: **sensitivity check**: move the top-2 weights ±10 (rebalance others) → does the winner change? State the result; a flip → name the criterion the decision hinges on and add it to `Open Questions` / decisions
 - DO: hard gates beat scores: an option failing a must-have (⛔ security rule, hard external blocker with no date) is marked `Gated` regardless of total
 - DO: exactly **one** option `⭐ Recommended` (may be a sequence, e.g. "O1 now, O2 when trigger X"); give the triggers that would switch the recommendation
+- DO: visualise the scoring: Weighted Scoring as a V21 Heatmap (score cells 🟥 1 · 🟧 2 · 🟨 3 · 🟩 4–5), weighted totals as a V18 Bar (sorted, `O0` included), sensitivity as a V17 Line (total per option at weight shift −10 / 0 / +10), effort vs value per option as a V20 Scatter
 
 ## Phase 5 — Synthesis
 
 - DO: compile findings into `spike.md` per Structure
 - CALL: DEEP_THINK_PASS(spike draft, SCOPE=technical) → unlisted risks → `Risks & Unknowns`; unanswerable → `Open Questions`
+- DO: V20 Scatter risk matrix (likelihood × impact) when ≥ 3 risks; V22 Gantt of the Approach steps across the time-box (start = spike start date) when time-box ≥ 2 days; V11 Data flow in `Security Considerations` when personal/sensitive data or secrets cross a boundary
+- DO: run the visual coverage check (visuals.md section 9) → fill `Visual Index`; render-check new Mermaid blocks with Mermaid CLI when available
 - DO: score Confidence + Complexity:
 
 | Score | Confidence | Complexity |
@@ -96,16 +105,17 @@ Every spike compares **≥ 2 real solutions** plus the baseline "Today / do noth
 
 - DO: write `spike-report.md` — non-technical executive summary (no code/file paths)
   - Lead with decisions + confidence
-  - Use Mermaid for user flow + system overview
-  - Use ADD/UPDATED/NO CHANGE/REMOVED labels
-  - Effort Estimate in feature-flow **Story Points**
-  - Options at a glance: Substitution Matrix (component names, not IDs-only) + weighted score table + recommendation and switch triggers
+  - Visuals for a non-tech reader (visuals.md, plain labels, no component IDs): V5 user journey + V2 C4 Context system overview (fallback V1); reuse the strongest evidence chart(s) from `Findings`
+  - Use ADD/UPDATED/NO CHANGE/REMOVED labels; to-be overview uses the change key
+  - Effort Estimate in feature-flow **Story Points** + V18 Bar of SP per option; V22 Gantt / V23 Burndown (projection) only when an artefact gives dates/sprints
+  - Options at a glance: Substitution Matrix (component names, not IDs-only) + weighted score table + V18 Bar of weighted totals + V20 effort vs value scatter + recommendation and switch triggers
+  - Risks: V20 risk matrix when ≥ 3 risks
 
 ## Phase 7 — Suggest Presentation
 
 - EMIT: paths of `spike.md` + `spike-report.md`, Confidence, Complexity, weighted score per option (+ sensitivity result), Recommendation
 - EMIT: optional offer "Generate `presentation.md` from this spike to present to the team (tech + non-tech)? Reply with audience + meeting goal (decide / align / inform)" — spike is complete without it
-- IF: user says yes → CALL: presentation-deck skill(DOCS_DIR, audience, meeting goal) — pass the Shared Components, Substitution Matrix and scoring so the deck reuses them instead of re-deriving → follow its Phases 1–4 → `<DOCS_DIR>/presentation.md` → EMIT its report
+- IF: user says yes → CALL: presentation-deck skill(DOCS_DIR, audience, meeting goal) — pass the solutions, criteria, weights and scores and the spike's visuals (Visual Index) so the deck reuses them instead of re-deriving; the deck translates every ID (`O#`, `C#`, `F#`) into full names, picks only its budgeted visuals and links back to the spike for evidence → follow its Phases 1–4 → `<DOCS_DIR>/presentation.md` → EMIT its report
 - CALL: SUGGEST_NEXT(Spike, done) → generate-plan Refine folds the chosen option into `plan.md`
 
 ---
@@ -124,10 +134,13 @@ Every spike compares **≥ 2 real solutions** plus the baseline "Today / do noth
 **In scope** / **Out of scope**
 ## Approach
 1. <Step — what, why, expected output>
+<V22 gantt of steps across the time-box — when time-box ≥ 2 days>
 ## Existing Codebase Context
+<V1 / V2 Context as-is (always) + triggered V2 Container · V3 · V4 · V8 · V10 · V12 · V13 · V14 · V15>
 | Area | Finding | Impact |
 ## Risks & Unknowns
 | Risk | Likelihood | Impact | Mitigation |
+<V20 risk matrix — when ≥ 3 risks>
 ## Alternatives Considered
 | Option | Pros | Cons | Verdict (kept → O# / dropped: fundamental broken) |
 ## Solution Options
@@ -139,7 +152,8 @@ Every spike compares **≥ 2 real solutions** plus the baseline "Today / do noth
 | Stage | O0 Today | O1 <name> | O2 <name> | O3 <name> |
 <cells = component IDs; `+Cn` = optional add-on; `—` = not needed>
 ### O1 <name>
-<mermaid flowchart — nodes labelled with component IDs>
+<V5 mermaid flowchart — nodes labelled with component IDs>
+<triggered to-be visuals for what is unique to O1: V6 · V7 · V8 · V2 Container · V3 · V4 · V9 · V10 · V11 · V12 · V13 · V14>
 | Unique prerequisites (tools, access, skills, migration) | SP | Blockers | 👍 Pros | 👎 Cons |
 ### O2 <name>
 <same, only what differs>
@@ -147,19 +161,25 @@ Every spike compares **≥ 2 real solutions** plus the baseline "Today / do noth
 | Criterion | Weight | Why this weight |
 ### Weighted Scoring
 | Criterion (weight) | O0 | O1 | O2 | O3 |
-<cell = score 1–5 + evidence (F#) ; ≈ = estimate>
+<cell = heatmap square + score 1–5 + evidence (F#) ; ≈ = estimate>
 | **Weighted total /100** | | | | |
+<V18 bar of weighted totals + V20 effort vs value scatter>
 ### Sensitivity
-<weights moved, winner stable or flips on criterion X>
+<weights moved, winner stable or flips on criterion X + V17 line: total per option at −10 / 0 / +10>
 ## Security Considerations
+<V11 data flow with trust boundaries — when sensitive data or secrets cross a boundary>
 ## Open Questions
 | # | Question | Owner | Due |
 ## Definition of Done
 ## Findings
 > _Filled during execution._
+<one chart per measured fact (V16 · V17 · V18 · V19 · V20 · V21 · V24 · V25) with its numbers + `F#` source>
 ## Recommendation
 > **Proceed / Pivot / Stop** — ⭐ <O#> (<score>/100) — <rationale>; switch to <O#> when <trigger>
 ### Next Steps
+## Visual Index
+| Figure | Type (V#) | Section | Shows | Source |
+<then one line per triggered-but-skipped V# with the reason>
 ```
 
 ## spike-report.md Structure
@@ -172,19 +192,24 @@ Every spike compares **≥ 2 real solutions** plus the baseline "Today / do noth
 ## Decisions Made
 | Decision | Chosen | Why |
 ## How It Works
-<mermaid flowchart TD — user journey>
+<V5 mermaid flowchart TD — user journey>
 ## System Overview
-<mermaid flowchart LR — system boxes>
+<V2 C4Context (fallback V1 flowchart LR) — to-be, change key>
+## What We Found
+<strongest evidence chart(s) from spike Findings, plain-language caption>
 ## What's Changing
 | Type | What |
 ## Options at a Glance
 | Stage | Option 1 | Option 2 | Option 3 |
 <plain component names; shared add-ons shown once with "+">
 | Option | Weighted score /100 | Gated? | One-line verdict |
+<V18 bar of weighted totals + V20 effort vs value scatter>
 ## Effort Estimate
 | Work Item | SP | Notes |
+<V18 bar of SP per option; V22 gantt / V23 burndown (projection) only when dates/sprints exist>
 ## Risks
 | Risk | Likelihood | Impact | Plan |
+<V20 risk matrix — when ≥ 3 risks>
 ## Next Steps
 ```
 
@@ -196,5 +221,7 @@ Every spike compares **≥ 2 real solutions** plus the baseline "Today / do noth
 - Do NOT score without evidence — unsupported scores are `≈ Estimate for discussion`
 - Do NOT set or change weights after scoring; a weight change after scoring requires re-running the sensitivity check and stating why
 - Do NOT duplicate a step across options — describe it once as a Shared Component and reference it by ID
+- Do NOT draw a visual without evidence: every node, link and data point traces to code, an artefact, a measurement or a cited source; projections are labelled `(projection)`; no hostnames, IPs, account IDs or personal data in labels
+- Follow visuals.md for every visual: its type's init line, palette classes, `Figure N` caption with source, numbers alongside every chart
 - All web research must cite source
 - Time-box: derive from plan complexity, cap 5 days

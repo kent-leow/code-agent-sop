@@ -1,6 +1,6 @@
 ---
 name: presentation-deck
-description: "Turn work artefacts (plan.md, spike.md, spike-report.md, investigation reports) into a public, audience-ready presentation.md for tech AND non-tech audiences, built with first-principles thinking: Title, Description, Problem Statement, Hypotheses + Evidence + Research, 2-3 shortlisted solutions each with an end-to-end flowchart, story points, blockers and trade-offs (options may carry variants and add-ons, each with its own pros/cons), Recommendation, Decisions, References. Numbered sections (1, 4.2, 5.2.1) with a clickable contents menu, colour-coded Mermaid diagrams (option map, pie, quadrant) and a source-coverage appendix so nothing from the ticket or linked spike docs is lost. Use when asked to present, share, make a deck/slides, prepare a discussion doc, walk the team through a spike/plan, brief PM/devs/stakeholders, or after a spike to present results."
+description: "Turn work artefacts (plan.md, spike.md, spike-report.md, investigation reports) into a short, public, decision-focused presentation.md for tech AND non-tech audiences: Background, the Solutions (each a major point with its variants and add-ons as sub-points, flowchart, pros and cons, effort), an objective multi-perspective Comparison with adjustable weights and priority scenarios, then the Recommendation, Risks, Decisions Needed and References. Plain words only, no internal codes or abbreviations. Numbered sections with a clickable contents menu and a few evidence-grounded visuals picked from a 25-type catalogue (visuals.md: architecture, C4, cloud, sequence, state, ERD, data flow, CI/CD, Gantt, burndown, line/bar/pie/scatter/heatmap, Sankey, flame graph). Use when asked to present, share, make a deck/slides, prepare a discussion doc, walk the team through a spike/plan, brief PM/devs/stakeholders, or after a spike to present results."
 metadata:
   category: communication
   tier: standard
@@ -12,251 +12,227 @@ metadata:
 
 **Input**: `DOCS_DIR` artefacts (+ audience, meeting goal) → **Output**: `<DOCS_DIR>/presentation.md` (+ optional `<DOCS_DIR>/presentation-assets/`)
 
-Load **docs-folder** and **feature-flow** skills. Never invent facts: every number, claim, estimate and risk traces to an artefact in `DOCS_DIR` or a source read this session (cited in section 10 References).
+Load **docs-folder** and **feature-flow** skills, and read [visuals.md](./visuals.md) (visual catalogue: rules, palette, init lines, templates). Never invent facts: every number, claim, estimate and risk traces to an artefact in `DOCS_DIR` or a source read this session (listed in References).
 
 ## What this document is
 
-A **discussion and sharing document**, shown as-is on a big screen and sent to anyone afterwards. Readers range from engineers to PMs, ops and business owners. It must:
-- Be **public-safe**: no secrets, tokens, IPs, hostnames, personal data, internal-only jokes, presenter notes or tactics
-- Be **readable by non-tech** people: every major section opens with a plain-language `> 💡 **In short:**` line; jargon is explained once in the Glossary (Appendix A)
-- Be **navigable**: numbered sections + clickable contents menu, so anyone can jump to `4.2` or `5.2.3` during discussion
-- Be **visual**: a diagram, table or image wherever it explains faster than words
-- Be **decision-oriented**: end with concrete decisions/questions for the group
-- Be **complete**: every option, pro/con, suggestion and question in the ticket and its linked spike docs is either used or visibly dropped (Appendix D)
-- Be **one scrolling document**: never slide syntax (`marp: true`, front matter, `---` between slides). GitLab/GitHub/VS Code render slide decks as a confusing stream of rules and headings
+**A decision point.** One question ("which way do we go?"), the real solutions, a fair comparison, then a recommendation. Shown as-is on a big screen and sent to anyone afterwards; readers range from engineers to business owners. It must be:
+- **Short**: read in ≤ 10 minutes, aim ≤ 250 lines of Markdown. Evidence, research, hypotheses, scoring workings and source lists stay in `spike.md` / `spike-report.md` and are linked, not copied. Cut anything nobody needs in order to decide
+- **Solution-led**: solutions are the major points; variants and add-ons are sub-points under the solution they belong to
+- **Neutral until section 4**: solutions are explained and compared before any recommendation. Nothing before section 4 (title, description, contents, diagrams, table order, colours, icons) hints at the preferred solution
+- **Plain words**: see [No abbreviations](#no-abbreviations)
+- **Visual**: a few decisive visuals, not every possible one (budget in [Visuals](#visuals))
+- **Public-safe**: no secrets, tokens, IPs, hostnames, account IDs, personal data, internal jokes
+- **One scrolling document**: never slide syntax (`marp: true`, front matter, `---` between slides)
 
-What is **never** in the file: speaker notes, HTML comments (`<!-- -->`), "Say:", "Likely Q", meeting logistics (agenda, timing, "ask today"), presenter opinions ("my lean is…"), "who might object" commentary, placeholders like `TBD at meeting`.
+Never in the file: speaker notes, HTML comments (`<!-- -->`), "Say:", "Likely Q", agenda/timing, presenter opinions ("my lean is…"), placeholders (`TBD at meeting`), hypotheses/verdict tables, research-finding tables, source-coverage or visual-index appendices, estimation workings.
 
-## First-principles thinking (mandatory)
+## No abbreviations
 
-Applied before writing and visible in the document (section 3.3):
+The reader must never decode anything.
+- No internal codes anywhere, including diagrams and tables: no option/component/finding/hypothesis/visual IDs (`O1`, `C3`, `F5`, `H1`, `V12`), no variant tags (`2A`). Always the full name: "Pipeline solution", "Self-service form add-on"
+- Translate every ID from `spike.md` into its full name before writing; never copy an ID across
+- No shorthand: "production" not "prod", "environment" not "env", "configuration" not "config", "story points" not "SP", "for example" not "e.g.", "versus" not "vs"
+- Acronyms only when they are the everyday name of the thing (API) — spell out on first use and list in the Glossary. Otherwise use words
+- Name each solution and variant by what it does, 1-3 plain words, and reuse that exact name everywhere
+
+## First-principles thinking (private)
+
+Run before writing; only its outcome appears (section 1.3 and section 2.5):
 
 | Step | Question | Output |
 |---|---|---|
-| 1. Strip assumptions | What do we believe only because "that's how it's done"? | List of assumptions, each marked verified / unverified |
-| 2. Fundamentals | What is undeniably true? (user need, hard limits, laws/policy, physics of the system: data volume, latency, cost, ownership) | 3-6 "must be true" statements, each with evidence |
-| 3. Rebuild | What is the simplest solution that satisfies only the fundamentals? | Seeds the solution long-list (section 5.1) |
-| 4. Challenge | Does each option violate any fundamental? | Eliminated options with the violated fundamental named |
+| 1. Strip assumptions | What do we believe only because "that's how it's done"? | Assumptions marked verified / unverified |
+| 2. Fundamentals | What is undeniably true? (user need, hard limits, policy, data volume, latency, cost, ownership) | 3-5 "any solution must…" statements → 1.3 |
+| 3. Rebuild | Simplest solution that satisfies only the fundamentals? | Seeds the long-list |
+| 4. Challenge | Does each idea break a fundamental? | Set-aside ideas with the plain reason → 2.5 |
 
-Never pattern-match to "the usual fix". If the obvious approach breaks a fundamental, say so and show why.
+## Phase 1: Frame (private)
+- DO: read every artefact in `DOCS_DIR` (plan → spike → spike-report → investigations → fixes) and the sources behind them: the ticket (description + every comment, via jira-ticket), linked spike docs and Confluence pages
+- DO: harvest every option, variant, add-on, pro, con, suggestion, reviewer ask and question into a private list `Source · Kind · Item`. Each item is either used in the document or set aside with a reason; coverage is reported in EMIT, not written into the file
+- DO: fix 4 things; ask only if missing and not inferable: **Audience** · **Meeting goal** (decide / align / inform) · **Ask** (exact decisions wanted) · **Key message** (one neutral sentence: the question being decided)
+- IF: the material conflicts so the question can't be stated in one sentence → list the conflict to the user and STOP until resolved
 
-## Phase 1: Frame (private — never written into the file)
-- DO: read every artefact in `DOCS_DIR` (plan → spike → spike-report → investigations → fixes). Read sources, not summaries of them
-- DO: **harvest the sources** behind them: the ticket (description + every comment, via jira-ticket), every attached or linked spike doc, and linked Confluence pages (team spike pages are a format reference too). List each item as `Source · Kind (option / variant / pro / con / suggestion / reviewer ask / question / rejected alternative) · Item`. Keep the list private; its coverage goes to Appendix D
-- DO: borrow the good structure you find in those sources rather than their prose: options split into **alternatives (pick one)** vs **additive (layers on top)**, a Task × Option matrix with SP, a plain "key differences" list, "suggestions carried forward", "asks for reviewers"
-- DO: fix 4 things; ask only if missing and not inferable: **Audience** (who decides, who builds, who is affected) · **Meeting goal** (decide / align / inform) · **Ask** (exact decisions wanted) · **Key message** (one sentence)
-- IF: you can't write the key message in one sentence → the material conflicts; list the conflict to the user and STOP until resolved
-- DO: run the first-principles table above on the artefact content
+## Phase 2: Shape the solutions
+- DO: long-list every idea from the harvest + first principles; set aside ideas that break a fundamental or are clearly worse on every aspect (plain reason, → 2.5)
+- DO: keep **2-3 solutions**. Never one alone; if only one survives, compare it with "Keep today's way"
+- DO: classify everything else as a **variant** (pick one, sits under one solution) or an **add-on** (optional, layers on top of one or more solutions). Variants and add-ons never count toward the 2-3 limit and are written as sub-points of their solution
+- DO: order solutions neutrally — smallest change first — never by score or preference
+- DO: per solution and variant gather from artefacts: end-to-end flow, what changes, story points (feature-flow scale; not from an artefact → "Estimate for discussion"), blockers, pros, cons
 
-## Phase 2: Shortlist solutions
-- DO: build a long-list of every option found in the artefacts and the harvest (spike "Alternatives Considered", ticket "possible approaches", linked spike docs, comments, team discussion) + any option derived from fundamentals in step 3. Long-list table gains no Source column in the deck; sources live in Appendix D
-- DO: eliminate options that break a fundamental or are clearly dominated; record the reason (goes to section 5.1)
-- DO: keep the **2-3 best** options for discussion. Exactly 1 is marked **Recommended**; never present a single option alone (if only one survives, compare it against "Do nothing / keep today's way")
-- DO: for each shortlisted option gather: end-to-end flow, what changes, story points, blockers/dependencies, trade-offs, risks — all from artefacts
-- DO: classify each surviving idea as an **option**, a **variant** of an option (alternatives: the team picks one), or an **add on** (additive: layers on top of one or more options). Variants and add-ons don't count toward the 2-3 option limit. Give variants short tags (`2A`, `2B`) reused in every table and diagram
-- IF: the user or a source names a new variant mid-way → add it as a variant with its own pros/cons and SP, sized on the same scale; say in Appendix D where it came from
+## Phase 3: Compare objectively (before choosing)
+The comparison is built and scored **before** the recommendation is chosen, and it must be wide enough that changing priorities can change the answer.
 
-### Story points
-- Use feature-flow **Story Points** (one scale across plan, spike, deck, Jira). Show the basis per work item; a work item > 5 SP → split it
-- Not from an artefact → label the total `Estimate for discussion`
+- DO: pick **≥ 14 aspects across ≥ 6 perspectives** from the catalogue (reuse spike criteria; add domain aspects). Drop an aspect only when every solution is identical on it — then list it in one line "Same for every solution: …"
+- DO: for each aspect write "Best looks like" (≤ 6 words), the same yardstick for every column
+- DO: set weights **before scoring**: perspective weights sum to 100, split across their aspects; one plain reason per perspective, grounded in plan/ticket priorities
+- DO: score **row by row** (one aspect across all columns, then the next), 1-5 against the yardstick, with a ≤ 6-word fact per cell. No fact → `≈` and the cell is an estimate. Ties allowed. "Keep today's way" is always a column
+- DO: include aspects where every solution is weak; no adjectives ("elegant", "simple"), only facts; no ⭐ or highlight in comparison tables
+- DO: total = Σ(score × weight) / 5 → out of 100. Hard limits (security rule, external blocker with no date) are a separate "Must pass" row: ❌ means the solution can't be chosen regardless of total
+- DO: run the **priority scenarios** (fixed presets below, plus any the audience cares about): recompute totals per scenario, record the top solution and its margin. A winner that changes across scenarios is a decision for the group, not hidden
+- DO: only now choose the recommendation: the top total that passes every must-pass row, or a sequence ("Pipeline now, add the form when volume doubles") with the trigger to switch
 
-## Phase 3: Write `presentation.md` (fixed structure)
+| Perspective | Aspects (pick, add, or merge) |
+|---|---|
+| People (requesters, operators) | Ease of use · steps and hand-offs · wait time · training needed |
+| Business | Time to first benefit · running cost · build cost (story points) · fit with goals |
+| Engineering | Fit with today's stack · complexity added · maintainability · team skills |
+| Operations | Reliability · monitoring and alerts · support load · recovery from failure |
+| Security and compliance | Secret handling · least access · audit trail · data protection |
+| Delivery risk | Outside dependencies · reversibility · migration effort · unknowns left |
+| Future | Grows with volume · handles change and removal, not only create · flexibility for new needs |
 
-Sections are numbered and always in this order. Drop a sub-section only if it has no content and renumber the rest; never leave an empty heading. Top-level sections 1-10 are always present (write one line "Not applicable — <reason>" if truly empty).
+| Scenario preset | Weight shift |
+|---|---|
+| Balanced | The weights as set |
+| Security first | Security and compliance ×2, others scaled down to 100 |
+| Fastest delivery | Business (time to first benefit) and Delivery risk ×2 |
+| Lowest cost | Business (costs) and Operations (support load) ×2 |
+| Easiest to run | Operations and Engineering (maintainability) ×2 |
+
+## Phase 4: Write `presentation.md` (fixed structure)
+
+Sections always in this order. Drop a sub-section only when it has nothing to say and renumber; never leave an empty heading.
 
 ```md
-# <Title: plain words, the topic, ≤ 10 words>
+# <Title: the decision in plain words, ≤ 10 words>
 
 > **<Card key>** · <Team> · <Date YYYY-MM-DD> · Status: For discussion
 
-<Description: 2-3 plain sentences — what this is, why we're looking at it, what we want from the audience>
+<Description: 2 plain sentences — what needs deciding and why now. No hint of the preferred solution>
 
 ## Contents
-- [1. Summary](#1-summary)
-  - [1.1 The answer](#11-the-answer)
-  - [1.2 What we need from you](#12-what-we-need-from-you)
-- [2. Background](#2-background)
-  - … every numbered heading down to level 3 (e.g. 5.2.1) …
-- [10. References](#10-references)
+- [1. Background](#1-background)
+  - [1.1 How it works today](#11-how-it-works-today)
+  - … every numbered heading down to level 4 …
+- [7. References](#7-references)
 - [Appendix](#appendix)
 
 ---
 
-## 1. Summary
-> 💡 **In short:** <one sentence a non-tech reader understands>
+## 1. Background
+> 💡 **In short:** <one sentence: the problem and who feels it>
 
-### 1.1 The answer
-Option map flowchart first (one node per option/variant/add on, SP in the label, recommended node `auto` green, later options `wait` amber, add ons `human` blue) + colour key. Then `> ⭐ **Recommended:** [link]`, ≤ 3 reasons as `# · Reason · Evidence` table, and a `> ⚠️ **Watch out:**` callout for the biggest caveat
-
-### 1.2 What we need from you
-The decisions wanted (short list; full table in [9](#9-decisions-needed))
+### 1.1 How it works today
+One flowchart of today's journey (+ one system picture only if the problem lives in the architecture). One-line caption
+### 1.2 The problem
+Situation → Complication → Question in 3 short lines. Up to 3 headline numbers (big-number table) and at most one chart, only if it makes the problem obvious
+### 1.3 What any solution must do
+3-5 rows: | Any solution must | Because | — plain words. One line for scope: "Not part of this decision: …"
 
 [↑ Back to contents](#contents)
 
-## 2. Background
-### 2.1 How it works today
-As-is end-to-end flowchart + 1-line caption
-### 2.2 Who is involved
-Actors/systems table (who · role · impacted how)
+## 2. Solutions
+> 💡 **In short:** <N> ways to solve it; <one neutral sentence on how they differ>
 
-## 3. Problem Statement
-### 3.1 The problem
-Situation → Complication → Question (3 short lines). Who is affected, what breaks, how often
-### 3.2 Why it matters
-Impact numbers (big-number table: bold value per column) + a `pie` when a share explains the problem (e.g. new vs change requests): users, time, cost, incidents, risk
-### 3.3 What must be true
-First-principles fundamentals table: # · Fundamental · Evidence. Plus assumptions challenged (verified ✅ / unverified 🟡 / false ❌)
-### 3.4 Scope
-In scope / Out of scope (2-col table)
+### 2.1 Solutions at a glance
+Map flowchart: one node per solution, its variants and add-ons as sub-nodes, story points in labels. Every solution node the same class (`neutral`), variants `neutral`, add-ons `human` blue — no colour implies preference. Then a 3-column table: | Solution | In one sentence | Story points |
+### 2.2 <Solution name>
+> 💡 **In short:** <one plain sentence>
+#### 2.2.1 How it works
+End-to-end flowchart (trigger → every actor and system → outcome) + caption. At most one more visual, only for what is unique to this solution (for example a sequence, state or architecture view)
+#### 2.2.2 Pros and cons
+| 👍 Pros | 👎 Cons | — ≤ 4 rows, one fact per cell
+#### 2.2.3 Effort and blockers
+| Work | Story points | — ≤ 5 rows + **Total**. Then one line: "Blocked by: …" or "No blockers"
+#### 2.2.4 Variant <name>
+Only when the solution has variants (pick one). One sentence on what differs from the main path, a flowchart only if the flow differs, | 👍 Pros | 👎 Cons | ≤ 3 rows, and "Effort: +N or −N story points versus the main path"
+#### 2.2.5 Add on <name>
+Only when an add-on exists. Same shape as a variant; first line names which solutions it fits
+### 2.3 <Solution name>
+(same shape)
+### 2.4 <Solution name>
+Only when 3 solutions are shortlisted
+### 2.5 Ideas we set aside
+| Idea | Why not | — one row each, plain reason (names the "must do" from 1.3 it breaks)
 
-## 4. Hypotheses and Evidence
-### 4.1 H1 <hypothesis as a plain statement>
-| Hypothesis | How we tested | Evidence | Verdict |
-Verdict: ✅ Confirmed · ❌ Rejected · 🟡 Inconclusive. Diagram/screenshot if it proves the point faster
-### 4.2 H2 …
-### 4.N Research findings
-External research table: Topic · Finding · Source link ([10](#10-references))
+[↑ Back to contents](#contents)
 
-## 5. Solution Options
-### 5.1 All options considered
-Long-list table: Option · Kept / Dropped · Why (name the violated fundamental from 3.3)
-### 5.2 Option A <name>
-> ⭐ **Recommended** (only on the recommended option) · 💡 **In short:** <one plain sentence>
-#### 5.2.1 How it works end to end
-Flowchart of the full journey (trigger → every actor/system → outcome), then a sequenceDiagram if ≥ 3 systems talk to each other
-#### 5.2.2 What changes
-| Type (ADD / UPDATE / REMOVE / NO CHANGE) | What | Who notices |
-#### 5.2.3 Effort
-| Work item | Story points | Basis | + **Total** row
-#### 5.2.4 Blockers and dependencies
-| Item | Type (⛔ blocker / 🔗 dependency) | Owner team | Unblocks when |
-#### 5.2.5 Trade offs
-| 👍 Gains | 👎 Costs |
-#### 5.2.6 Risks
-| Risk | Likelihood | Impact | Mitigation |
-### 5.3 Option B <name>
-(same 5.3.1-5.3.6)
-### 5.4 Option C <name>
-Only when 3 options are shortlisted
-### 5.x Option with variants (replaces 5.x.1-5.x.6 for that option)
-> 💡 **In short:** … then one line: "Foundation, pick one variant: 2A *or* 2B. Add on (optional): <name>"
-#### 5.x.1 Variants at a glance
-Comparison table: rows = what differs (✅ 🟡 ❌ per cell), columns = variants tagged 🟧 2A / 🟦 2B, last row Effort. Then a `> 💡 **Key difference:**` callout in ≤ 3 plain sentences (what each variant reduces, moves or risks)
-#### 5.x.2 Variant 2A <name>
-Flowchart (palette classes, red `risk` node for one-off migrations) + caption · 👍 Pros / 👎 Cons table · optional "Suggestions carried from <source>" line · optional sub-choice table (Choice · Verdict) when the variant has an open design choice
-#### 5.x.3 Variant 2B <name>
-Same shape as 5.x.2
-#### 5.x.4 Add on <name>
-Same shape; first line states which variants it sits on
-#### 5.x.5 Effort
-Task × variant matrix: | Work item | 2A | 2B | Story points | with ✅ / — per cell, a **Foundation total** row per variant and one add-on row. Then a combinations table (Build · SP): each variant alone, each with the add on, and any cross-option pairing
-#### 5.x.6 Blockers and dependencies
-Same table; prefix variant-only items (`⛔ blocker, 2A only`)
-#### 5.x.7 Risks
-Same table; prefix each risk with its variant (`2A:` / `2B:` / `Both:`)
+## 3. Comparison
+> 💡 **In short:** <neutral sentence: where the solutions differ most>
 
-## 6. Comparison and Recommendation
-### 6.1 Side by side
-Criteria rows × option columns (one column per variant, plus one per option + add on combination): fits fundamentals, user impact, story points, time to value, blockers, risk, reversibility, run cost. Use ✅ 🟡 ❌ ⛔ at the start of every cell so the table reads as a colour scorecard
-### 6.2 Effort vs value
-quadrantChart (or a 2×2 table) placing each option and variant; caption says positions are relative, for discussion
-### 6.3 Why we recommend Option X
-3 reasons, each pointing back to evidence (e.g. "see 4.1")
+### 3.1 Side by side
+| Perspective | Aspect | Best looks like | Weight | Keep today's way | <Solution> | <Solution> | <Solution> |
+Cells: `🟩 5 · <fact>` (scale 🟥 1 · 🟧 2 · 🟨 3 · 🟩 4-5, `≈` = estimate). Rows grouped by perspective, ≥ 14 aspects. Then a **Must pass** row (✅ / ❌ + reason), then **Weighted total out of 100**. One line: "Same for every solution: …". One line: "Total = sum of score × weight ÷ 5. Change any weight and recompute"
+### 3.2 Weighted result
+Bar chart of weighted totals (today included), bars in section 2 order, one colour. Caption
+### 3.3 If priorities change
+| Priority scenario | What changes in the weights | Top solution | Margin | — the presets + any audience-specific one. One sentence: stable winner, or which priority flips it
+### 3.4 Effort versus value
+Scatter (quadrant chart) placing each solution and variant; caption says positions are relative
 
-## 7. Delivery Plan
-Phases/milestones of the recommended option: table Phase · Scope · SP · Depends on. Optional flowchart of phases. No calendar dates unless an artefact gives them
+[↑ Back to contents](#contents)
 
-## 8. Risks, Blockers and Open Questions
-### 8.1 Top risks (≤ 5, across the recommendation)
-### 8.2 Open questions
-| # | Question (public wording) | Why it matters | Who can answer |
+## 4. Recommendation
+> ⭐ **Recommended:** <solution name (+ variant / add-on)> — <one sentence why>
 
-## 9. Decisions Needed
-| # | Decision / question | Options | Recommended |
-Owner column only when already agreed
+### 4.1 Why this one
+≤ 3 reasons, each linking to the comparison row or scenario that shows it. One `> ⚠️ **Watch out:**` for the biggest caveat. One line: "We would switch to <solution> if <trigger>"
+### 4.2 How we would deliver it
+| Phase | What | Story points | — ≤ 5 rows. Gantt only when an artefact gives dates, else a phases flowchart
 
-## 10. References
-Numbered list: artefacts in DOCS_DIR as relative links (`[spike.md](./spike.md)`), official docs/standards with URL, related tickets (key only). Every external claim in the doc cites one of these
+[↑ Back to contents](#contents)
+
+## 5. Risks and Open Questions
+| Risk | Likelihood | Impact | Mitigation | — ≤ 5, for the recommendation
+| Open question | Who can answer | — ≤ 5
+
+## 6. Decisions Needed
+| # | Decision | Choices | Recommended |
+
+## 7. References
+Numbered list: artefacts as relative links (`[spike.md](./spike.md)` — "full evidence and scoring"), official docs with URL, related tickets (key only)
 
 ## Appendix
 ### A. Glossary
-Term · Plain meaning (every acronym/jargon used anywhere above)
+| Term | Plain meaning | — every acronym or technical term used above
 ### B. Technical detail
-Endpoints, configs, limits, error codes, field names, file paths — anything engineers need to verify later
-### C. How we estimated
-Story-point scale used (feature-flow) + basis per item + assumptions
-### D. Source coverage
-| Source item | Where covered | — one row per harvested item (ticket description, each comment, each linked doc's options, suggestions and questions); "dropped" items link to 5.1
+Only if engineers need something to verify the decision (limits, endpoints, field names). Otherwise drop
 ```
 
 ### Writing rules
-- **Headings**: `## N. Title`, `### N.M Title`, `#### N.M.K Title`. Only letters, digits, single spaces, commas and the leading number's dots — no emoji, dashes, `/`, `&`, `:`, `(`, `)` or `—` in headings (they break or diverge anchors across GitLab/GitHub/VS Code). Every heading text is unique
-- **Anchors**: slug = heading text → lowercase → delete every char except letters, digits, spaces, `-` → spaces to `-`. `### 5.2.1 How it works end to end` → `#521-how-it-works-end-to-end`. Contents lists every heading to level 4 (`####`) except `Contents`; each top-level section ends with `[↑ Back to contents](#contents)`
-- **Cross-references**: cite by section link, e.g. `proved in [4.1](#41-h1-<slug>)`. Forward links allowed only from 1 Summary, or to 10 References and the Appendix
-- **Plain first, detail after**: each `##` starts with the `> 💡 **In short:**` line; technical depth lives in the sub-sections and Appendix B. Explain each acronym on first use or link to `[Glossary](#a-glossary)`
-- **Paragraphs** ≤ 3 sentences. Prefer table > bullets > prose. Table cells ≤ 12 words
-- **Icons** carry meaning, one per cell max: ✅ yes/works · 🟡 partial · ❌ no · ⛔ blocker · 🔗 dependency · ⭐ recommended · 👤 person · ⚙️ automated · 🗄️ data store · 🌐 external system · ⏳ waiting · 🟧 🟦 variant tags
-- **Callouts** (blockquote + emoji + bold label, renders everywhere): `> 💡 **In short:**` · `> ⭐ **Recommended:**` · `> ⚠️ **Watch out:**` · `> 💡 **Key difference:**`. Max one ⚠️ per section
-- **Pros and cons** always as a 2-column `| 👍 Pros | 👎 Cons |` (or Gains/Costs) table, ≤ 6 rows, one idea per cell, per option, per variant and per add on
-- **Tone**: neutral and factual; state options and the recommendation with evidence, never persuasion tactics
+- **Headings**: `## N. Title`, `### N.M Title`, `#### N.M.K Title`. Only letters, digits, single spaces, commas and the leading number's dots — no emoji, `-`, `/`, `&`, `:`, `(`, `)`, `—` (they break anchors across GitLab/GitHub/VS Code). Every heading unique
+- **Anchors**: slug = heading text → lowercase → delete every char except letters, digits, spaces, `-` → spaces to `-`. `#### 2.2.1 How it works` → `#221-how-it-works`. Contents lists every heading to level 4 except `Contents`; each top-level section ends with `[↑ Back to contents](#contents)`
+- **Cross-references**: section links only (`see [3.3](#33-if-priorities-change)`). No forward link to section 4 from sections 1-3
+- **Length**: paragraphs ≤ 2 sentences; table cells ≤ 8 words; prefer table > bullets > prose; every `##` opens with one `> 💡 **In short:**` line (section 4 opens with the ⭐ line instead)
+- **Icons** carry meaning, one per cell max: ✅ ❌ ⛔ 🔗 👤 ⚙️ 🗄️ 🌐 ⏳ and the 🟥🟧🟨🟩 score scale. ⭐ appears only in section 4 and the Decisions table
+- **Callouts**: `> 💡 **In short:**` · `> ⭐ **Recommended:**` (section 4 only) · `> ⚠️ **Watch out:**` (max one per section)
+- **Tone**: neutral and factual everywhere; even the recommendation states evidence, never persuasion
 
 ### Visuals
-Every option's 5.x.1 MUST have an end-to-end flowchart. Sections 2.1 and 6.2 SHOULD have one. Add more wherever a picture explains faster.
+[visuals.md](./visuals.md) is the single source for palette, init lines and render-tested templates; use its selection guide to pick the **one visual that answers each question**. Budget for this document (everything else stays in `spike.md`):
 
-| Visual | Use for | Mermaid |
-|---|---|---|
-| End-to-end flow | journeys, as-is vs to-be | `flowchart LR` (≤ 6 nodes) / `TD`, ≤ 12 nodes, `subgraph` per actor/system |
-| Interaction | ≥ 3 systems exchanging calls | `sequenceDiagram`, ≤ 6 participants |
-| Effort vs value | option comparison | `quadrantChart` |
-| Phases | delivery plan | `flowchart LR` of phases (no dates) |
-| Share / volume | where time/cost/errors go | `pie` |
-| Option map | 1.1: every option, variant, add on and its SP | `flowchart LR` with palette classes |
+| Section | Visuals |
+|---|---|
+| 1.1 | Today's flowchart · + 1 system picture (C4 context, cloud, deployment or network) if the problem lives there |
+| 1.2 | ≤ 1 chart (line, bar, pie, Sankey, heatmap or flame graph) |
+| 2.1 | Solutions map |
+| 2.x | End-to-end flowchart · + ≤ 1 view unique to that solution (sequence, activity, state, C4 container, microservices, cloud, deployment, ERD, data flow, CI/CD, git branching, dependency graph, class) |
+| 2.x.4 / 2.x.5 | Flowchart only if the flow differs |
+| 3 | The side-by-side table is the heatmap · bar chart of totals · effort versus value scatter |
+| 4.2 | Gantt (real dates) or phases flowchart · burndown only if sprints are given |
 
-Flowchart template — always the init line, a class on **every** node, the `linkStyle` line (readable in light AND dark viewers and on a projector):
-```mermaid
-%%{init: {'theme':'base','themeVariables':{'fontSize':'18px','lineColor':'#777777','edgeLabelBackground':'#ffffff','primaryTextColor':'#111111'}}}%%
-flowchart LR
-  A[👤 Agency fills form]:::human --> B[⚙️ Bot drafts card]:::auto --> C{👤 Engineer approves}:::human
-  C -->|No| D[⛔ Rejected]:::risk
-  C -->|Yes| E[🗄️ Saved]:::neutral
-  classDef neutral fill:#ffffff,stroke:#333333,stroke-width:2px,color:#111111
-  classDef auto fill:#1e6b3a,stroke:#0f3d20,stroke-width:2px,color:#ffffff
-  classDef human fill:#1f4e79,stroke:#0b2a4a,stroke-width:2px,color:#ffffff
-  classDef wait fill:#7a4f00,stroke:#4a3000,stroke-width:2px,color:#ffffff
-  classDef risk fill:#9b1c1c,stroke:#5c0f0f,stroke-width:2px,color:#ffffff
-  linkStyle default stroke:#777777,stroke-width:3px
-```
-- Only these 5 classes (text contrast ≥ 6.5:1; WCAG 2.2 SC 1.4.3/1.4.11). Every `classDef` sets `fill`, `stroke`, `color`. No pastel fills. Labels ≤ 5 words, no `<br/>`, never a bare lowercase `end` in a label
-- Colour key line under any diagram where ≥ 2 colours carry meaning: "Blue = person · Green = automated · Amber = waiting · Red = blocked/risk"
-- sequenceDiagram: start with `%%{init: {'theme':'base','themeVariables':{'fontSize':'16px','actorBkg':'#1f4e79','actorTextColor':'#ffffff','actorBorder':'#0b2a4a','signalColor':'#777777','signalTextColor':'#111111','noteBkgColor':'#ffffff','noteTextColor':'#111111','noteBorderColor':'#333333'}}}%%`
-- Caption every visual with one italic line stating what it shows
-- pie: start with `%%{init: {'theme':'base','themeVariables':{'fontSize':'18px','pie1':'#1e6b3a','pie2':'#7a4f00','pie3':'#1f4e79','pie4':'#9b1c1c','pieSectionTextColor':'#ffffff','pieTitleTextColor':'#111111','pieLegendTextColor':'#111111','pieStrokeColor':'#ffffff'}}}%%` and `pie showData`
-- quadrantChart: start with `%%{init: {'theme':'base','themeVariables':{'quadrant1Fill':'#fdf3e1','quadrant2Fill':'#e6f4ea','quadrant3Fill':'#f2f2f2','quadrant4Fill':'#fbe9e9','quadrantPointFill':'#1f4e79','quadrantPointTextFill':'#111111','quadrantTitleFill':'#111111','quadrantXAxisTextFill':'#111111','quadrantYAxisTextFill':'#111111'}}}%%` (light quadrant fills are allowed here only: dark text sits on them)
+- Plain labels in every visual — no codes (see No abbreviations); visual codes from visuals.md are for authoring, never written into the file
+- Caption: `*Figure N. What it shows.*` — add "Details in [spike.md](./spike.md)" when it comes from there; no finding codes
+- Comparison visuals use one colour for every solution; no highlight before section 4
 
-**Images / illustrations**
-- Reuse images already in `DOCS_DIR` (e.g. `figma/` cache, investigation screenshots) via relative path: `![Agency form today](./figma/<file>.png)`. New images go in `<DOCS_DIR>/presentation-assets/`
-- Every image has meaningful alt text + an italic caption. Mask personal data, tokens, hostnames before use
-- Never hotlink external images or invent screenshots/mock-ups that don't exist
-
-## Phase 4: Self-check (all must pass before EMIT)
+## Phase 5: Self-check (all must pass before EMIT)
 | Check | Pass if |
 |---|---|
-| Structure | Sections 1-10 + Appendix present in order; 2-3 options in 5; exactly one ⭐ Recommended |
-| First principles | 3.3 lists fundamentals with evidence; every dropped option in 5.1 names the fundamental it breaks |
-| Hypotheses | Each H has test + evidence + verdict; no ✅ without evidence |
-| Option completeness | Every shortlisted option has 5.x.1-5.x.6 incl. an end-to-end flowchart and an SP total; an option with variants has the variant layout (glance table, one section per variant and add on, each with a flowchart and 👍/👎 table, Task × variant matrix) |
-| Source coverage | Every harvested item appears in Appendix D with a working link; nothing from the ticket comments or linked spike docs is silently dropped |
+| Order | Sections 1-7 + Appendix in order; recommendation appears nowhere before section 4 (title, description, map colours, table order, ⭐) |
+| Solutions | 2-3 solutions, each with flow, pros and cons, effort total; variants and add-ons are sub-sections of their solution |
+| Comparison | ≥ 14 aspects across ≥ 6 perspectives; yardstick per aspect; weights sum to 100; "Keep today's way" column; must-pass row; scenarios table present; no adjectives or ⭐ in 3.1 |
+| Plain words | grep finds no ID patterns (`\b[OCFHV][0-9]+\b`, `\b[0-9][A-Z]\b`), no `SP`, `e.g.`, `vs`, `prod`, `env`, `config`; every acronym is in the Glossary |
+| Short | ≤ ~250 lines; no hypotheses, research, source-coverage, visual-index or estimation sections; pros/cons ≤ 4 rows |
 | Format | No `marp:`, no YAML front matter, exactly one `---` (after Contents) |
-| Links | Every `](#...)` matches a heading slug (rule above); Contents covers all `##`-`####` headings; every relative file link/image exists |
-| Headings | No emoji, `-`, `/`, `&`, `:`, `(`, `)`, `—` in headings; all unique |
-| Non-tech | Every `##` has the `In short` line; every acronym is explained or in the Glossary |
-| Squint test | Reading the `In short` lines alone tells the whole story |
-| Visual contrast | Every Mermaid node has a palette class; init + `linkStyle default` present; no pastel node fills; 1.1 has the option map; pie/quadrant use their init lines |
-| Traceable | Every number/estimate traces to an artefact or is labelled "Estimate for discussion" with its basis |
-| Public-safe | grep: zero `<!--`, `Say:`, `Likely Q`, `Transition`, `my lean`, `meeting goal`, `TBD at meeting`; no secrets/IPs/hostnames/personal data |
-| Decisions | 9 lists concrete questions with options and the recommendation |
+| Links | Every `](#...)` matches a heading slug; Contents covers `##`-`####`; every relative link or image exists |
+| Headings | No emoji, `-`, `/`, `&`, `:`, `(`, `)`, `—`; all unique |
+| Visuals | Within the budget; every Mermaid block starts with its init line from visuals.md; every flowchart node has a palette class; every visual captioned |
+| Traceable | Every number traces to an artefact or is labelled "Estimate for discussion" |
+| Public-safe | grep: zero `<!--`, `Say:`, `Likely Q`, `my lean`, `meeting goal`, `TBD at meeting`; no secrets, IPs, hostnames, personal data |
+| Squint test | The `In short` lines alone tell the story: problem → solutions → how they compare → recommendation |
 
-EMIT: path · section count · options shortlisted (+ recommended) · variants and add ons per option · SP totals per option and variant · source items harvested vs covered · the Decisions table (for pre-read) · viewer note (needs a Mermaid-capable viewer: GitLab, GitHub, or VS Code Markdown preview with Mermaid) · artefact conflicts found.
+EMIT: path · line count · solutions (+ variants and add-ons) with story-point totals · weighted totals and scenario winners · recommendation · Decisions table (for pre-read) · harvested source items vs used / set aside (with any dropped item named) · visuals used · viewer note (needs a Mermaid-capable viewer: GitLab, GitHub, or VS Code Markdown preview with Mermaid) · artefact conflicts found.
 
 ## Constraints
 - Documents only; no Jira/Confluence/Slack writes unless asked

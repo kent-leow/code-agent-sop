@@ -200,8 +200,8 @@ In both variants (extended, general).
 | Agent | Purpose | Say |
 |---|---|---|
 | `generate-plan` | Requirements → `plan.md` with AC; greenfield → product-level plan | plan, I need, new app |
-| `spike-plan` | Time-boxed `spike.md` for plan unknowns; offers a deck after | spike, feasibility, de-risk |
-| `presentation-deck` | Public `presentation.md` for tech + non-tech audiences | present, deck, share |
+| `spike-plan` | Time-boxed `spike.md` for plan unknowns, evidence-grounded diagrams and charts; offers a deck after | spike, feasibility, de-risk |
+| `presentation-deck` | Short, public decision doc: solutions first, objective weighted comparison, then recommendation | present, deck, share |
 | `generate-task` | `plan.md` → `task-NNN.md` slices (greenfield: `blueprint.md` first) | generate tasks, approve blueprint |
 | `execute-task` | Implement a task end-to-end: code, tests, checkboxes | execute task, implement |
 | `fix-task` | Apply fixes from review / bugs / failing tests + fix log | fix, bug, regression |
@@ -239,7 +239,7 @@ In both variants.
 | `docs-folder` | Work-folder resolver + naming convention (+ validator script) |
 | `deep-think` | Multi-lens self-interrogation to surface gaps before finalising |
 | `app-blueprint` | Greenfield blueprint + phased build order |
-| `presentation-deck` | Deck structure, first-principles method, accessible Mermaid palette |
+| `presentation-deck` | Deck structure, first-principles method, `visuals.md` catalogue of 25 render-tested diagram/chart types with an accessible palette |
 | `jira-ticket` | Jira read/search/create/update + Confluence search |
 | `figma-design-context` | Figma REST design context (layout, tokens, components, flow) |
 
