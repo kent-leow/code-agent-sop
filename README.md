@@ -220,6 +220,7 @@ Extended variant only.
 | `testing-task` | AC-by-AC BEFORE vs AFTER evidence on dev/qa/staging → `TEST-REPORT.md` | test this MR, QA this |
 | `env-chope` | Reserve / release env cards on the Chope board from an MR | chope staging, release env |
 | `understand-anything` | Explain a feature, card, MR, flow or incident → `tldr.md` (read-only) | explain, how does, tldr |
+| `production-sanity-check` | Post-deploy verdict per app (ECS, ALB, logs before vs after), prod by default (read-only) | sanity check, did the deploy succeed |
 | `investigate-apex` | APEX Cloud API failures → Mermaid incident report | apex failure, correlation id |
 | `cft-onboarding` | CFT agency onboarding checklist from the live Confluence guide | cft, sftp to https |
 | `fix-vulnerabilities` | Fetch all GitLab security findings, fix each, re-sync | fix vulnerabilities, CVE fix |
@@ -256,6 +257,7 @@ Extended variant only. All network scripts are read-only unless stated.
 | `postgres-query` | psql on MOLB DBs; PROD read-only, lower-env writes need approval |
 | `aws-access` | Guarded read-only AWS via SSO profiles; prod writes need double confirm |
 | `change-timeline` | What changed in an env + window: deploys, MRs, chope occupants, ECS |
+| `production-sanity-check` | Post-deploy checks per app: ECS rollout, image, crash-loops, ALB targets + 5xx, task drop, startup lines, ERROR rate before vs after |
 | `env-chope` | MR impact analysis + Chope board moves + draft Flyway cleanup |
 | `qa-evidence-testing` | Browser recordings, screenshots, log/DB proof, Jira evidence post |
 | `investigate-apex` | APEX log search + failure-path tracing |

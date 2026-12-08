@@ -1,6 +1,6 @@
 ---
 name: feature-flow
-description: "Shared map of the feature-development flow (intake → investigate → plan → spike → present → tasks → build → review → test → fix → close): what each stage proves, entry routing, exit gates, SUGGEST_NEXT (optional next-step suggestion), the skill registry (which skill serves which need, per profile) and the single story-point scale. Load from every flow agent: investigate, generate-plan, spike-plan, presentation-deck, generate-task, execute-task, git-review, git-fix-review, testing-task, fix-task, understand-anything."
+description: "Shared map of the feature-development flow (intake → investigate → plan → spike → present → tasks → build → review → test → fix → close → release verify): what each stage proves, entry routing, exit gates, SUGGEST_NEXT (optional next-step suggestion), the skill registry (which skill serves which need, per profile) and the single story-point scale. Load from every flow agent: investigate, generate-plan, spike-plan, presentation-deck, generate-task, execute-task, git-review, git-fix-review, testing-task, fix-task, production-sanity-check, understand-anything."
 ---
 
 # feature-flow
@@ -20,6 +20,8 @@ flowchart LR
   P --> T[Tasks]:::human --> B[Build]:::auto --> R[Review]:::human --> Q[Test]:::auto
   Q -->|PASS| C[Close]:::neutral
   Q -->|FAIL| F --> Q
+  C -->|released| K[Release verify]:::auto
+  K -->|WARN/FAIL| V
   classDef neutral fill:#ffffff,stroke:#333333,stroke-width:2px,color:#111111
   classDef auto fill:#1e6b3a,stroke:#0f3d20,stroke-width:2px,color:#ffffff
   classDef human fill:#1f4e79,stroke:#0b2a4a,stroke-width:2px,color:#ffffff
@@ -43,6 +45,7 @@ flowchart LR
 | 8 | Test | testing-task | does it work in a real env, nothing regressed | MR, AC, tasks | `TEST-REPORT.md`, `test-artifacts/` | verdict PASS |
 | 9 | Fix | fix-task | why it deviated + correction | issues, `TEST-REPORT.md`, report | `fixes/fix-*.md`, MR | tests ✅ · pipeline ✅ |
 | 10 | Close | agent ending stage 8 | nothing left open | all | Jira update, `KNOWN-ISSUES.md` | env released · Jira updated (user yes) |
+| 11 | Release verify | production-sanity-check | did the deploy land healthy (prod default) | apps, release tag/sha, deploy time | `release-check-*.md` (only when `DOCS_DIR` given) | every app PASS, or each WARN/FAIL classified with evidence |
 
 ## ROUTE (entry point)
 
@@ -56,6 +59,7 @@ flowchart LR
 | Bug with known cause, no docs | 2 Plan (small scope) |
 | Review someone's MR | 7 Review |
 | Verify a card / MR on dev/qa/staging | 8 Test |
+| Confirm a deployment (prod or any env) succeeded and is healthy | 11 Release verify |
 | Share findings with tech + non-tech audience | 4 Present |
 | Understand / explain anything (feature, flow, card, MR, data, logs, infra) — no fix wanted | understand-anything (side, before any stage) |
 
@@ -82,11 +86,13 @@ flowchart LR
 | 6 Build | MR green, slice testable | testing-task `<task-NNN.md>` · git-review `<MR_URL>` (peer) |
 | 7 Review | findings posted | git-fix-review `<MR_URL>` (author) |
 | 7 Review | approved | testing-task `<MR_URL>` |
-| 8 Test | PASS | Close: Jira comment/status (jira-ticket), release env (env-chope Release) |
+| 8 Test | PASS | Close: Jira comment/status (jira-ticket), release env (env-chope Release) · after the prod release: production-sanity-check `<apps>` |
 | 8 Test | FAIL | fix-task `<DOCS_DIR>` + `TEST-REPORT.md` |
 | 8 Test | BLOCKED | resolve stated blocker, then testing-task again |
 | 9 Fix | MR green | testing-task `<DOCS_DIR>` (re-test) |
 | 9 Fix | cause still unclear | investigate `<DOCS_DIR>` |
+| 11 Release verify | PASS | none — optionally Jira comment (jira-ticket, user yes) |
+| 11 Release verify | WARN / FAIL (regression) | investigate `<DOCS_DIR>` + sanity output · rollback decision is the user's |
 | Understand | explained | none — or generate-plan with `tldr.md` path if a change is wanted |
 | Understand | gap or bug found | investigate `<DOCS_DIR>` + `tldr.md` path |
 | Understand | change wanted | generate-plan with `tldr.md` path |
@@ -106,10 +112,11 @@ Load a skill only when the step needs it. Profile: **all** = every variant · **
 | Figma layout, tokens, UX flow (cache in `figma/`) | figma-design-context | all | 2, 3, 5, 6, 9 |
 | Audience-ready discussion doc | presentation-deck | all | 3, 4 |
 | Preflight: VPN, SSO, tokens | integration-health | gobiz | before first networked skill |
-| Application logs, error rates, traces | opensearch-logs | gobiz | 1, 3, 8, 9 |
+| Application logs, error rates, traces | opensearch-logs | gobiz | 1, 3, 8, 9, 11 |
 | Data state, schema, volumes (prod read-only) | postgres-query | gobiz | 1, 3, 5, 8, 9 |
-| ECS / RDS / SQS / CloudWatch / infra limits | aws-access | gobiz | 1, 3 |
-| Deploys + merges around an onset time | change-timeline | gobiz | 1, 9 |
+| ECS / RDS / SQS / CloudWatch / infra limits | aws-access | gobiz | 1, 3, 11 |
+| Post-deploy health verdict per app (ECS, ALB, logs before vs after) | production-sanity-check | gobiz | 8, 11 |
+| Deploys + merges around an onset time | change-timeline | gobiz | 1, 9, 11 |
 | Branch, worktree, commit, MR, pipeline loop | git-workflow | gobiz | 6, 7, 9 |
 | MR/PR threads, comments, CI job logs | git-apis | gobiz | 1, 6–9 |
 | Reserve / release lower env, MR impact, Flyway | env-chope | gobiz | 5, 8, 10 |
