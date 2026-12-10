@@ -111,6 +111,7 @@ Load a skill only when the step needs it. Profile: **all** = every variant · **
 | Read card / comments, search past bugs, Confluence runbooks, create/update story + sub-tasks | jira-ticket | all | 0–3, 5, 8–10 |
 | Figma layout, tokens, UX flow (cache in `figma/`) | figma-design-context | all | 2, 3, 5, 6, 9 |
 | Audience-ready discussion doc | presentation-deck | all | 3, 4 |
+| Front-end-only Confluence spike page (convert, render-check, publish on yes) | presentation-deck Phase 6 + jira-ticket | all | 3, 4 |
 | Preflight: VPN, SSO, tokens | integration-health | gobiz | before first networked skill |
 | Application logs, error rates, traces | opensearch-logs | gobiz | 1, 3, 8, 9, 11 |
 | Data state, schema, volumes (prod read-only) | postgres-query | gobiz | 1, 3, 5, 8, 9 |

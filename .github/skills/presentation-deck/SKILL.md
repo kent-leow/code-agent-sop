@@ -1,6 +1,6 @@
 ---
 name: presentation-deck
-description: "Turn work artefacts (plan.md, spike.md, spike-report.md, investigation reports) into a short, public, decision-focused presentation.md for tech AND non-tech audiences: Background, the Solutions (each a major point with its variants and add-ons as sub-points, flowchart, pros and cons, effort), an objective multi-perspective Comparison with adjustable weights and priority scenarios, then the Recommendation, Risks, Decisions Needed and References. Plain words only, no internal codes or abbreviations. Numbered sections with a clickable contents menu and a few evidence-grounded visuals picked from a 25-type catalogue (visuals.md: architecture, C4, cloud, sequence, state, ERD, data flow, CI/CD, Gantt, burndown, line/bar/pie/scatter/heatmap, Sankey, flame graph). Use when asked to present, share, make a deck/slides, prepare a discussion doc, walk the team through a spike/plan, brief PM/devs/stakeholders, or after a spike to present results."
+description: "Turn work artefacts (plan.md, spike.md, spike-report.md, investigation reports) into a short, public, decision-focused presentation.md for tech AND non-tech audiences: Background, the Solutions (each a major point with its variants and add-ons as sub-points, flowchart, pros and cons, effort), an objective multi-perspective Comparison with adjustable weights and priority scenarios, then the Recommendation, Risks, Decisions Needed and References. Plain words only, no internal codes or abbreviations. Numbered sections with a clickable contents menu and a few evidence-grounded visuals picked from a 25-type catalogue (visuals.md: architecture, C4, cloud, sequence, state, ERD, data flow, CI/CD, Gantt, burndown, line/bar/pie/scatter/heatmap, Sankey, flame graph). Use when asked to present, share, make a deck/slides, prepare a discussion doc, walk the team through a spike/plan, brief PM/devs/stakeholders, or after a spike to present results. Optional Phase 6 turns the deck into a front-end-only Confluence spike page (confluence.md: native panels, status lozenges, coloured-table heatmaps, charts, process tables in place of diagrams; placed under the team's Spikes page) and publishes it after approval. Also use when asked to publish a spike, post to Confluence, or make a Confluence spike page."
 metadata:
   category: communication
   tier: standard
@@ -10,7 +10,7 @@ metadata:
 
 # Presentation Deck
 
-**Input**: `DOCS_DIR` artefacts (+ audience, meeting goal) → **Output**: `<DOCS_DIR>/presentation.md` (+ optional `<DOCS_DIR>/presentation-assets/`)
+**Input**: `DOCS_DIR` artefacts (+ audience, meeting goal) → **Output**: `<DOCS_DIR>/presentation.md` (+ optional `<DOCS_DIR>/presentation-assets/`) (+ optional Confluence page via Phase 6: `<DOCS_DIR>/confluence/`)
 
 Load **docs-folder** and **feature-flow** skills, and read [visuals.md](./visuals.md) (visual catalogue: rules, palette, init lines, templates). Never invent facts: every number, claim, estimate and risk traces to an artefact in `DOCS_DIR` or a source read this session (listed in References).
 
@@ -232,10 +232,18 @@ Only if engineers need something to verify the decision (limits, endpoints, fiel
 | Public-safe | grep: zero `<!--`, `Say:`, `Likely Q`, `my lean`, `meeting goal`, `TBD at meeting`; no secrets, IPs, hostnames, personal data |
 | Squint test | The `In short` lines alone tell the story: problem → solutions → how they compare → recommendation |
 
-EMIT: path · line count · solutions (+ variants and add-ons) with story-point totals · weighted totals and scenario winners · recommendation · Decisions table (for pre-read) · harvested source items vs used / set aside (with any dropped item named) · visuals used · viewer note (needs a Mermaid-capable viewer: GitLab, GitHub, or VS Code Markdown preview with Mermaid) · artefact conflicts found.
+EMIT: path · line count · solutions (+ variants and add-ons) with story-point totals · weighted totals and scenario winners · recommendation · Decisions table (for pre-read) · harvested source items vs used / set aside (with any dropped item named) · visuals used · viewer note (needs a Mermaid-capable viewer: GitLab, GitHub, or VS Code Markdown preview with Mermaid) · artefact conflicts found · offer: "Publish a front-end-only Confluence spike page from this deck? I'll show the page path and title first" (skip if Phase 6 already ran).
+
+## Phase 6: Confluence page (optional)
+Only when the user asks for it ("publish", "post to Confluence", "spike page") or says yes to the offer in EMIT. Follow [confluence.md](./confluence.md) end to end:
+- DO: pick the mode (pre-read before the decision, record after it) and build `<DOCS_DIR>/confluence/page.md` from `presentation.md` (+ `spike-report.md`, decisions the user recorded). **Front end only**: keep the story, cut evidence and engineering detail (its Keep versus cut table)
+- DO: translate every deck visual to its Confluence-native form (its Visuals table): process, lane, card, message, transition, layer or Gantt tables, native charts, coloured-table heatmap, 2 × 2 table. Never drop a figure; never leave a Mermaid block
+- DO: find the parent page by its placement steps (existing page → team `Spikes [<Team>]` page → topic page) and the title `<KEY> - [SPIKE] <decision in plain words>`
+- DO: convert and render-check (jira-ticket `md_to_confluence.py`, `publish-page.sh --check`) → fix until both pass, then run its Self-check
+- DO: show the user mode, full page path, title, outline and figures → publish only on yes → record `confluence/page.json`; re-runs update the same page
 
 ## Constraints
-- Documents only; no Jira/Confluence/Slack writes unless asked
+- Documents only; no Jira/Confluence/Slack writes unless asked. The Phase 6 publish is the one exception, and it needs the user's yes for that publish
 - Never edit other artefacts unless asked — list conflicts instead
 - Update `presentation.md` in place on re-run; don't create variants
 - After EMIT → CALL: SUGGEST_NEXT(Present, decisions made) — decisions flow back through generate-plan Refine

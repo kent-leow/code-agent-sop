@@ -116,6 +116,7 @@ Every spike compares **≥ 2 real solutions** plus the baseline "Today / do noth
 - EMIT: paths of `spike.md` + `spike-report.md`, Confidence, Complexity, weighted score per option (+ sensitivity result), Recommendation
 - EMIT: optional offer "Generate `presentation.md` from this spike to present to the team (tech + non-tech)? Reply with audience + meeting goal (decide / align / inform)" — spike is complete without it
 - IF: user says yes → CALL: presentation-deck skill(DOCS_DIR, audience, meeting goal) — pass the solutions, criteria, weights and scores and the spike's visuals (Visual Index) so the deck reuses them instead of re-deriving; the deck translates every ID (`O#`, `C#`, `F#`) into full names, picks only its budgeted visuals and links back to the spike for evidence → follow its Phases 1–4 → `<DOCS_DIR>/presentation.md` → EMIT its report
+- IF: user asks to share the spike on Confluence → presentation-deck Phase 6 (needs `presentation.md` first: build it if missing) → front-end-only spike page under the team's `Spikes [<Team>]` page, published only after the user approves the path and title
 - CALL: SUGGEST_NEXT(Spike, done) → generate-plan Refine folds the chosen option into `plan.md`
 
 ---

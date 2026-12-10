@@ -1,6 +1,6 @@
 ---
 name: jira-ticket
-description: "Read/search/create/update Jira issues (summary, description, comments, story points, sub-tasks; JQL search) and read/search Confluence pages (CQL) via Atlassian REST. Use for prior-art lookup (similar bugs, runbooks, KT pages). Requires JIRA_EMAIL, JIRA_TOKEN, JIRA_BASE_URL (+ JIRA_PROJECT_KEY to create)."
+description: "Read/search/create/update Jira issues (summary, description, comments, story points, sub-tasks; JQL search) and read/search Confluence pages (CQL) via Atlassian REST; convert a page.md to Confluence storage, render-check it, and create/update a Confluence page (presentation-deck Phase 6). Use for prior-art lookup (similar bugs, runbooks, KT pages) and publishing a spike page. Requires JIRA_EMAIL, JIRA_TOKEN, JIRA_BASE_URL (+ JIRA_PROJECT_KEY to create)."
 argument-hint: '<issue key | page id/url | title> [description] [story_points] [parent_key]'
 ---
 
@@ -26,6 +26,17 @@ argument-hint: '<issue key | page id/url | title> [description] [story_points] [
 | Create issue / sub-task | `bash $S/create-ticket.sh --title T [--description MD] [--issue-type Story] [--story-points N] [--parent PROJ-1] [--assignee <accountId>]` | **yes** |
 | Update title/description/SP | `bash $S/update-ticket.sh --issue-key PROJ-1 [--title T] [--description MD] [--story-points N]` | **yes** |
 | Update SP only | `bash $S/update-story-points.sh --issue-key PROJ-1 --story-points N [--field-id F]` | **yes** |
+| Convert page.md → Confluence storage (offline) | `python3 $S/md_to_confluence.py page.md -o page.storage.html` | no |
+| Render-check a page on Confluence (saves nothing) | `bash $S/publish-page.sh --file page.md --check` | no |
+| Create Confluence page (refuses if the title exists) | `bash $S/publish-page.sh --file page.md --space KEY --parent-id N [--message M]` | **yes** |
+| Update Confluence page in place (version + 1) | `bash $S/publish-page.sh --file page.md --page-id N [--message M]` | **yes** |
+
+## Confluence pages
+
+- `page.md` dialect (panels, status lozenges, Jira smart links, coloured cells, native charts, expand, task list, Page Metadata) is documented in the `md_to_confluence.py` header; page layout, placement and the visual translation rules are in presentation-deck `confluence.md`.
+- The converter refuses what Confluence can't render (Mermaid, PlantUML, raw HTML, relative links) with a line number, so nothing is silently dropped. `--check` uses `/wiki/rest/api/contentbody/convert/view` and fails on an unknown macro.
+- Writes need the user's yes for that page, after they have seen the parent path and title. The create `POST` is not retried: on a network error, search the title before re-running.
+- Find a parent page by reading, never by guessing an ID: `search-pages.sh --cql 'type = page AND title ~ "<words>"'` then `get-page.sh` / `/wiki/rest/api/content/<id>?expand=ancestors`.
 
 - `--description` is Markdown → ADF. Pipe-tables become native Jira tables: always pass Acceptance Criteria as pipe-tables (same shape as `plan.md` `| **AC1** | <title> |` + Given/When/Then rows), never bullets. Headings, emphasis, code, lists, blockquotes preserved.
 - Issue type names are case-sensitive and per-project (`Story`, `Task`, `Bug`, `Sub-task`; team-managed projects use `Child Issue`).
