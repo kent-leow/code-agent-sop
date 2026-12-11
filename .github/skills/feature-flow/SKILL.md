@@ -37,8 +37,8 @@ flowchart LR
 | 0 | Intake | first agent invoked | where work lives | request, Jira key/URL | folder, `jira.json` | `DOCS_FOLDER` resolved |
 | 1 | Investigate | investigate · investigate-apex | cause | symptom, logs, data, changes | `investigation-*/report.md` | root cause High confidence, or unknowns stated |
 | 2 | Plan | generate-plan | what + why (business) | Jira card, report, spike decisions | `plan.md` | Readiness Check ✅ |
-| 3 | Spike | spike-plan | whether / how it can be built | `plan.md` | `spike.md`, `spike-report.md` | every Goal answered or blocked with reason |
-| 4 | Present | presentation-deck | which option the team picks | all artefacts | `presentation.md` | self-check ✅ · decisions recorded by user |
+| 3 | Spike | spike-plan | whether / how it can be built | `plan.md` | `spike.md`, `spike-report.md`, `critique.md` | every Goal answered or blocked with reason · critique loop `PASS` (no open Critical or Major) |
+| 4 | Present | presentation-deck | which option the team picks | all artefacts | `presentation.md`, `critique.md` | critique loop `PASS` + self-check ✅ · decisions recorded by user |
 | 5 | Tasks | generate-task | how to build, in what order | plan, spike, report, Figma | `task-NNN.md` (+ `blueprint.md`) | Coverage/Consistency Check ✅ |
 | 6 | Build | execute-task | does the code work | `task-NNN.md` | code, MR | tests ✅ · pipeline ✅ · 0 open threads |
 | 7 | Review | git-review → git-fix-review | is the code right | MR diff, Jira AC | MR threads | approved, 0 Critical/Major |
@@ -107,6 +107,7 @@ Load a skill only when the step needs it. Profile: **all** = every variant · **
 | Work folder, naming, `KNOWN-ISSUES.md` | docs-folder | all | every |
 | Stage map, hand-off, story points | feature-flow | all | every |
 | Gap check before finalising an artefact | deep-think | all | 2, 3, 5, 6, 9 |
+| Senior-reviewer challenge of a design or decision document (reviewer panel, loophole sweep, number audit, steelman, pre-mortem) | deep-think CRITIQUE_LOOP | all | 3, 4 |
 | Greenfield detect, blueprint, build phases | app-blueprint | all | 2, 5, 6 |
 | Read card / comments, search past bugs, Confluence runbooks, create/update story + sub-tasks | jira-ticket | all | 0–3, 5, 8–10 |
 | Figma layout, tokens, UX flow (cache in `figma/`) | figma-design-context | all | 2, 3, 5, 6, 9 |

@@ -38,7 +38,7 @@ Re-running after the meeting switches pre-read → record on the **same page** (
 | Each option: one sentence, its flow, pros and cons, effort, blocker | Endpoints, hostnames, IPs, account / VPC / project IDs, ARNs |
 | Comparison by perspective (heatmap), totals chart, priority scenarios | Every-aspect scoring, sensitivity maths, estimation workings: one optional expand at most (by perspective is the default) |
 | Recommendation, why, watch-out, switch trigger, delivery phases | Story-point breakdown below phase level |
-| Risks, open questions, decisions needed, next steps | Internal codes (`O1`, `C3`, `F5`), finding references |
+| Risks, open questions, questions we expect (with short answers), decisions needed, next steps | Internal codes (`O1`, `C3`, `F5`), finding references |
 | Plain-words glossary | Technical appendix (section B of the deck): drop entirely |
 
 Test for every sentence: *would the reader act differently without it?* No → cut. A technical fact that changes a decision is kept, in plain words ("the CFT API can't change or delete a setup yet"), never as the raw detail.
@@ -130,6 +130,7 @@ last-validated: <YYYY-MM-DD>
 ## 6. Risks and open questions
 | Risk | Likelihood | Impact | What we do |   ← ≤ 5
 | Open question | Who can answer |   ← ≤ 5
+| Question we expect | Short answer | See |   ← ≤ 6, from the deck's section 5 table; See = section number
 
 ## 7. Decisions needed
 | # | Decision | Choices | Recommended | Status |   ← Status = [[status:yellow:OPEN]] / [[status:green:DECIDED]]
@@ -206,6 +207,7 @@ Not allowed: raw HTML, relative links (Confluence can't reach the repo), Mermaid
 | Neutral | Pre-read mode: no recommendation hint before section 5 |
 | Short | ≤ 5 minutes to read: ≤ ~150 Markdown lines outside tables |
 | Placement | Path and title follow section 3; the user confirmed them |
+| Challenged | deep-think CRITIQUE_LOOP on `page.md` exited `PASS` (read cold by the newcomer persona; numbers, names and decisions match `presentation.md`); questions table present in section 6 |
 
 ## 8. Publish
 

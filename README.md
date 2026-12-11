@@ -175,6 +175,7 @@ One folder per ticket (`docs-folder` skill):
 ├── KNOWN-ISSUES.md                      # Cross-ticket index of confirmed root causes (searched first)
 └── <JIRA-KEY>-<kebab-title>/
     ├── plan.md · spike.md · spike-report.md · presentation.md
+    ├── critique.md                      # Reviewer questions, findings, steelman, pre-mortem
     ├── confluence/page.md · page.json   # Optional Confluence spike page
     ├── blueprint.md                     # Greenfield only
     ├── jira.json                        # Story + sub-task keys
@@ -201,8 +202,8 @@ In both variants (extended, general).
 | Agent | Purpose | Say |
 |---|---|---|
 | `generate-plan` | Requirements → `plan.md` with AC; greenfield → product-level plan | plan, I need, new app |
-| `spike-plan` | Time-boxed `spike.md` for plan unknowns, evidence-grounded diagrams and charts; offers a deck after | spike, feasibility, de-risk |
-| `presentation-deck` | Short, public decision doc: solutions first, objective weighted comparison, then recommendation; optionally a front-end-only Confluence spike page | present, deck, share, publish spike |
+| `spike-plan` | Time-boxed `spike.md` for plan unknowns, evidence-grounded diagrams and charts, challenged by a senior-reviewer critique loop; offers a deck after | spike, feasibility, de-risk |
+| `presentation-deck` | Short, public decision doc: solutions first, objective weighted comparison, then recommendation, challenged by a senior-reviewer critique loop; optionally a front-end-only Confluence spike page | present, deck, share, publish spike |
 | `generate-task` | `plan.md` → `task-NNN.md` slices (greenfield: `blueprint.md` first) | generate tasks, approve blueprint |
 | `execute-task` | Implement a task end-to-end: code, tests, checkboxes | execute task, implement |
 | `fix-task` | Apply fixes from review / bugs / failing tests + fix log | fix, bug, regression |
@@ -239,7 +240,7 @@ In both variants.
 |---|---|
 | `feature-flow` | Stage map, exit gates, next-step suggestions, story-point scale |
 | `docs-folder` | Work-folder resolver + naming convention (+ validator script) |
-| `deep-think` | Multi-lens self-interrogation to surface gaps before finalising |
+| `deep-think` | Multi-lens self-interrogation to surface gaps before finalising; `critique.md` senior-reviewer critique loop for spikes and decks (reviewer panel, loophole sweep, steelman, pre-mortem) + `check_numbers.py` number audit |
 | `app-blueprint` | Greenfield blueprint + phased build order |
 | `presentation-deck` | Deck structure, first-principles method, `visuals.md` catalogue of 25 render-tested diagram/chart types with an accessible palette; `confluence.md` spike-page blueprint (placement, keep versus cut, Confluence-native visuals) |
 | `jira-ticket` | Jira read/search/create/update + Confluence search; convert, render-check and publish a Confluence page |
@@ -441,6 +442,7 @@ python3 -m unittest discover -s tests -t .
 | `test_safety_scripts.py` | Postgres read-only screen, `aws_ro.sh` refusals, health never prints secrets, input validation |
 | `test_setup_env.py` | `setup_env.sh` quoting, in-place + compound-line safety, backup + 600, validation, no secret output, Postgres catalog, pty-driven menu |
 | `test_docs_validator.py` | `.docs/` naming: Jira key, investigation topics, fix logs |
+| `test_check_numbers.py` | deep-think number audit: weighted totals, weights sum to 100, effort sums with ranges, chart values match totals |
 | `test_confluence_render.py` | Confluence page converter: panels, lozenges, coloured cells, charts, task lists; refuses Mermaid/PlantUML, raw HTML, relative links |
 
 Offline — no network or real credentials. Run after editing agents/skills and after broadcast-sync.

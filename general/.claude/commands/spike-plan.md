@@ -1,14 +1,16 @@
 ---
-description: "Generate a thorough technical Spike document (spike.md) from a plan.md. Researches unknowns, explores codebase, and produces a time-boxed investigation brief with goals, risks, open questions, approach, multiple solution options (shared components defined once, substitution matrix, weighted criteria scoring: security, efficiency, cost, reliability and more), evidence-grounded visuals from a 25-type catalogue (architecture, C4, cloud, sequence, state, ERD, data flow, CI/CD, Gantt, charts, heatmap, Sankey, flame graph) and actionable outcomes, then offers a presentation.md (presentation-deck) for the team. Triggers: spike, technical spike, spike plan, investigate plan, research plan, explore approach, feasibility, prototype, unknowns, de-risk, compare solutions, options, weighted scoring, trade-off matrix, architecture diagram, visualise."
+description: "Generate a thorough technical Spike document (spike.md) from a plan.md. Researches unknowns, explores codebase, and produces a time-boxed investigation brief with goals, risks, open questions, approach, multiple solution options (shared components defined once, substitution matrix, weighted criteria scoring: security, efficiency, cost, reliability and more), evidence-grounded visuals from a 25-type catalogue (architecture, C4, cloud, sequence, state, ERD, data flow, CI/CD, Gantt, charts, heatmap, Sankey, flame graph) and actionable outcomes, then red-teams its own spike.md and spike-report.md with a senior-reviewer critique loop (architecture, security, effort, comparison fairness, number audit, steelman, pre-mortem) until no Critical or Major finding is left, then offers a presentation.md (presentation-deck) for the team. Triggers: spike, technical spike, spike plan, investigate plan, research plan, explore approach, feasibility, prototype, unknowns, de-risk, compare solutions, options, weighted scoring, trade-off matrix, architecture diagram, visualise, challenge the design, critique, red team, what will leaders ask."
 tools: [read, search, edit, execute, web, todo]
 argument-hint: "Provide the path to plan.md (e.g. .docs/GOBIZWKST2-324-my-feature/plan.md)"
 ---
 
-**Input**: `plan.md` path → **Output**: `spike.md` + `spike-report.md` (+ optional `presentation.md` via presentation-deck, Phase 7) in the same `DOCS_DIR`
+**Input**: `plan.md` path → **Output**: `spike.md` + `spike-report.md` + `critique.md` (+ optional `presentation.md` via presentation-deck, Phase 7) in the same `DOCS_DIR`
 
-Load **feature-flow** (stage 3 Spike), **docs-folder**, **deep-think** skills, and read the **presentation-deck** skill's `visuals.md` (visual catalogue `V1`–`V25`: selection guide, rules, palette, init lines, templates); evidence skills from the feature-flow Skill Registry only when a Goal needs them.
+Load **feature-flow** (stage 3 Spike), **docs-folder**, **deep-think** (DEEP_THINK_PASS and CRITIQUE_LOOP with its `critique.md`) skills, and read the **presentation-deck** skill's `visuals.md` (visual catalogue `V1`–`V25`: selection guide, rules, palette, init lines, templates); evidence skills from the feature-flow Skill Registry only when a Goal needs them.
 
 **Show, don't tell**: every `V#` whose trigger is met by the spike's evidence MUST appear in `spike.md` / `spike-report.md`; never draw a visual the evidence can't fill (no invented nodes, links or data points).
+
+**Challenge before you hand over**: the spike will be read by senior engineers and leaders who attack the architecture, the security, the effort and the fairness of the comparison. Before it is final, CRITIQUE_LOOP runs on `spike.md` (Phase 5) and `spike-report.md` (Phase 6) until no Critical or Major finding is left; a weakness is fixed, answered in the document, or stated as an owned open question or accepted risk, never hidden.
 
 A spike is a time-boxed research activity to reduce technical uncertainty. Produces knowledge, not features.
 
@@ -56,6 +58,8 @@ Every spike compares **≥ 2 real solutions** plus the baseline "Today / do noth
 - DO: optional building blocks usable by several options (e.g. a new intake form) → mark `Add-on`, describe once, show in the matrix with `+Cn` in every option that can take it
 - DO: build the **Substitution Matrix**: rows = stages, columns = options, cells = the component ID filling that slot (`—` = stage not needed). An option = the skeleton with its components substituted in; differences between options must be visible as differing cells only
 - DO: per option, write only what is unique to it: flow (V5 flowchart, nodes labelled with component IDs), extra prerequisites (tools, access, skills, migrations), SP, blockers, pros/cons
+- DO: state every capability limit found (an API that can create but not change or delete, a quota, a network rule, a policy) **with its consequence for each option**: which requests stay manual, what share of measured demand that is, and until when
+- DO: estimate every option on **one stated basis** (for example agent-assisted: skills and scripts around existing tools; or hand-built code) and mark each line item `exists` (named, with its location) or `new`. Walk the hidden-work list for each option: tests, security review, access requests, infrastructure change, runbook, rollout per environment, migration, coordination with other teams, credential rotation, monitoring. Uncertain items get a range, never false precision
 - DO: per option, add each triggered to-be visual (change key: green ADD · amber UPDATE · red REMOVE · white NO CHANGE) — only for what differs from the skeleton/other options: V6 Sequence (≥ 3 systems talk) · V7 Activity (≥ 2 roles, hand-offs, parallel steps) · V8 State machine (statuses added/changed) · V2 Container / V3 Microservices (apps, services, events) · V4 Cloud / V14 Deployment (infra, rollout) · V9 Class (new abstractions) · V10 ERD (schema change) · V11 Data flow (sensitive data or secrets cross a boundary) · V13 CI/CD · V12 Git branching (release/branch strategy)
 
 ### 4.3 Criteria and weights (set BEFORE scoring)
@@ -91,6 +95,8 @@ Every spike compares **≥ 2 real solutions** plus the baseline "Today / do noth
 
 - DO: compile findings into `spike.md` per Structure
 - CALL: DEEP_THINK_PASS(spike draft, SCOPE=technical) → unlisted risks → `Risks & Unknowns`; unanswerable → `Open Questions`
+- CALL: CRITIQUE_LOOP(ARTIFACT=spike.md, KIND=spike, SOURCES=plan, card, evidence read, PREVIOUS=last spike.md if re-run) → per deep-think `critique.md`: number audit (`check_numbers.py`), reviewer panel, loophole sweep, steelman of the runner-up and of `O0 Today`, pre-mortem → fix the design, scores, effort and recommendation it exposes → repeat until no new Critical or Major → fill `Challenges Answered` → write `<DOCS_DIR>/critique.md`
+- IF: CRITIQUE_LOOP returns `BLOCKED` → STOP: ask the user the blocking question with what changes under each answer; never finalise past it
 - DO: V20 Scatter risk matrix (likelihood × impact) when ≥ 3 risks; V22 Gantt of the Approach steps across the time-box (start = spike start date) when time-box ≥ 2 days; V11 Data flow in `Security Considerations` when personal/sensitive data or secrets cross a boundary
 - DO: run the visual coverage check (visuals.md section 9) → fill `Visual Index`; render-check new Mermaid blocks with Mermaid CLI when available
 - DO: score Confidence + Complexity:
@@ -110,10 +116,12 @@ Every spike compares **≥ 2 real solutions** plus the baseline "Today / do noth
   - Effort Estimate in feature-flow **Story Points** + V18 Bar of SP per option; V22 Gantt / V23 Burndown (projection) only when an artefact gives dates/sprints
   - Options at a glance: Substitution Matrix (component names, not IDs-only) + weighted score table + V18 Bar of weighted totals + V20 effort vs value scatter + recommendation and switch triggers
   - Risks: V20 risk matrix when ≥ 3 risks
+- CALL: CRITIQUE_LOOP(ARTIFACT=spike-report.md, KIND=report, SOURCES=spike.md + its sources) → also checks every number, option name and the recommendation match `spike.md` exactly → fill `Questions We Expect` → append to `critique.md`
 
 ## Phase 7 — Suggest Presentation
 
-- EMIT: paths of `spike.md` + `spike-report.md`, Confidence, Complexity, weighted score per option (+ sensitivity result), Recommendation
+- EMIT: paths of `spike.md` + `spike-report.md` + `critique.md`, Confidence, Complexity, weighted score per option (+ sensitivity result), Recommendation
+- EMIT: critique summary: passes per artefact, findings by severity and verdict (fixed / answered / open / accepted / rejected), steelman verdict, what changed in the design or recommendation because of it, conflicts left in other artefacts
 - EMIT: optional offer "Generate `presentation.md` from this spike to present to the team (tech + non-tech)? Reply with audience + meeting goal (decide / align / inform)" — spike is complete without it
 - IF: user says yes → CALL: presentation-deck skill(DOCS_DIR, audience, meeting goal) — pass the solutions, criteria, weights and scores and the spike's visuals (Visual Index) so the deck reuses them instead of re-deriving; the deck translates every ID (`O#`, `C#`, `F#`) into full names, picks only its budgeted visuals and links back to the spike for evidence → follow its Phases 1–4 → `<DOCS_DIR>/presentation.md` → EMIT its report
 - IF: user asks to share the spike on Confluence → presentation-deck Phase 6 (needs `presentation.md` first: build it if missing) → front-end-only spike page under the team's `Spikes [<Team>]` page, published only after the user approves the path and title
@@ -175,6 +183,9 @@ Every spike compares **≥ 2 real solutions** plus the baseline "Today / do noth
 ## Findings
 > _Filled during execution._
 <one chart per measured fact (V16 · V17 · V18 · V19 · V20 · V21 · V24 · V25) with its numbers + `F#` source>
+## Challenges Answered
+| Question | Asked by | Answer | Where |
+<≤ 10 hardest reviewer questions from CRITIQUE_LOOP; full log in critique.md>
 ## Recommendation
 > **Proceed / Pivot / Stop** — ⭐ <O#> (<score>/100) — <rationale>; switch to <O#> when <trigger>
 ### Next Steps
@@ -211,6 +222,9 @@ Every spike compares **≥ 2 real solutions** plus the baseline "Today / do noth
 ## Risks
 | Risk | Likelihood | Impact | Plan |
 <V20 risk matrix — when ≥ 3 risks>
+## Questions We Expect
+| Question | Short answer |
+<≤ 6, plain words, from CRITIQUE_LOOP>
 ## Next Steps
 ```
 
@@ -226,3 +240,5 @@ Every spike compares **≥ 2 real solutions** plus the baseline "Today / do noth
 - Follow visuals.md for every visual: its type's init line, palette classes, `Figure N` caption with source, numbers alongside every chart
 - All web research must cite source
 - Time-box: derive from plan complexity, cap 5 days
+- Do NOT finish `spike.md` or `spike-report.md` with an open Critical or Major critique finding, a failing `check_numbers.py`, or numbers that differ between the two
+- Do NOT make the spike look stronger by removing or softening a real weakness: fix it, answer it, or state it as an open question or accepted risk
