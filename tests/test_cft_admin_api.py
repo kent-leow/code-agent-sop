@@ -306,6 +306,36 @@ class CallPlan(Base):
         self.assertNotIn(SECRET, out)
         self.assertNotIn(EMAIL, out)
 
+    def test_env_label_shortens_workflows_only(self):
+        both = response(**{"Do you require file transfer from Agency to GoBusiness?": "Yes",
+                           "Do you require file encryption from Agency to GoBusiness?": "No"})
+        plan, _ = self.plan(both, extra=("--team", "eaisx", "--env-label", "stg", "--gobiz-ssh-pub", self.gobiz_key()))
+        steps = {s["name"]: s for s in plan["steps"]}
+        self.assertEqual(list(steps), ["gobiz (nea)", "nea-eaisx", "gobiz-to-nea-eaisx-stg", "nea-eaisx-to-gobiz-stg"])
+        hooks = {h["webhookId"]["$ref"] for s in plan["steps"] for h in s["body"].get("webhooks", [])}
+        self.assertEqual(hooks, {"webhook:staging-cft-notification-service", "webhook:staging-cft-webhook-consumer",
+                                 "webhook:nea-eaisx-staging-webhook"})
+        step6 = next(m for m in plan["manual"] if m["guide"] == "Step 6")
+        self.assertEqual(step6["record"], ["webhook:nea-eaisx-staging-webhook"])
+
+    def test_key_steps_carry_guide_tags_and_names(self):
+        plan, _ = self.plan(response(**{"Do you require file transfer from Agency to GoBusiness?": "Yes",
+                                        "Do you require file encryption from Agency to GoBusiness?": "Yes"}),
+                            extra=("--team", "eaisx", "--env-label", "stg", "--gobiz-ssh-pub", self.gobiz_key()))
+        manual = {m["guide"]: m for m in plan["manual"]}
+        a, b = manual["Step 5a"], manual["Step 5b"]
+        self.assertEqual(a["values"], ["gobiz-uses-this-public-key-to-encrypt-files-via-cft-to-nea",
+                                       "cft-uses-this-key-to-encrypt-files-from-gobiz-via-cft-to-nea-eaisx"])
+        self.assertIn("KEY 1 `gobiz-uses-this-public-key-to-encrypt-files-via-cft-to-nea` (Sender, PGP, expiry 1 year, "
+                      "tags `gobiz-to-nea`", a["what"])
+        self.assertIn("tags `gobiz-to-nea-eaisx` + the agency key's PGP key ID", a["what"])
+        self.assertEqual(b["values"], ["nea-uses-this-public-key-to-encrypt-files-via-cft-to-gobiz",
+                                       "cft-uses-this-key-to-encrypt-files-from-nea-via-cft-to-gobiz"])
+        self.assertIn("name `GoBusiness Staging for file transfers from nea via cft`", b["what"])
+        self.assertEqual(b["what"].count("tags `nea-to-gobiz`"), 2)
+        for m in (a, b):
+            self.assertIn("already exists from another team", m["what"])
+
     def test_plan_rejects_foreign_json(self):
         p = self.write("{}", "x.json")
         r = self.onboard("plan", str(p), "--out", str(self.run_dir))

@@ -38,6 +38,7 @@ MIN_ID_LEN = 8
 ENVS = {"staging": "staging", "stg": "staging", "prod": "prod", "production": "prod"}
 FORM_ENVS = {"staging": "staging", "production": "prod"}
 TEST_AGENCY = "TEST"
+ENV_TITLE = {"staging": "Staging", "prod": "Production"}   # guide Step 5b GoBiz PGP key name
 WEBHOOK_PASSWORD_NOTE = "in the form export only; type it into the portal yourself (never copied by this tool)"
 
 # Form column -> header text (matched case-insensitively on the start of the header cell).
@@ -208,7 +209,9 @@ def check_pgp_public_key(raw: str):
 
 # ---------------------------------------------------------------- naming
 
-def names(code: str, team, env_label: str) -> dict:
+def names(code: str, team, env_label: str, env: str) -> dict:
+    """Guide names. env_label (may be shortened, e.g. stg) only shapes workflow names, which CFT limits to 24
+    characters; webhooks keep the real env because the GoBiz ones already exist under that name."""
     agency = code.lower()
     slug = f"{agency}-{team}" if team else agency
     return {
@@ -222,9 +225,13 @@ def names(code: str, team, env_label: str) -> dict:
         "key_gobiz_to_agency_encrypt": f"cft-uses-this-key-to-encrypt-files-from-gobiz-via-cft-to-{slug}",   # Step 5a
         "key_agency_to_gobiz_decrypt": f"{agency}-uses-this-public-key-to-encrypt-files-via-cft-to-gobiz",   # Step 5b
         "key_agency_to_gobiz_encrypt": f"cft-uses-this-key-to-encrypt-files-from-{agency}-via-cft-to-gobiz", # Step 5b
-        "webhook_notification": f"{env_label}-cft-notification-service",       # Step 7a
-        "webhook_consumer": f"{env_label}-cft-webhook-consumer",               # Step 7a
-        "webhook_agency": f"{slug}-{env_label}-webhook",                       # Step 6
+        "key_tag_gobiz_to_agency": f"gobiz-to-{agency}",                         # Step 5a KEY 1 tag
+        "key_tag_gobiz_to_slug": f"gobiz-to-{slug}",                            # Step 5a KEY 2 tag
+        "key_tag_agency_to_gobiz": f"{agency}-to-gobiz",                        # Step 5b KEY 3 + 4 tag
+        "gobiz_pgp_key_name": f"GoBusiness {ENV_TITLE[env]} for file transfers from {agency} via cft",  # Step 5b KEY 4
+        "webhook_notification": f"{env}-cft-notification-service",             # Step 7a
+        "webhook_consumer": f"{env}-cft-webhook-consumer",                     # Step 7a
+        "webhook_agency": f"{slug}-{env}-webhook",                             # Step 6
     }
 
 
@@ -345,7 +352,7 @@ def build_request(csv_path: Path, env: str, team, env_label, gobiz_ssh_pub, resp
     if status and not status.lower().startswith("success"):
         notes.append("download_status: the export reports a download problem for this response")
 
-    n = names(code or "x", team, env_label)
+    n = names(code or "x", team, env_label, env)
     for key in ("gobiz_to_agency", "agency_to_gobiz"):
         if directions[key]["enabled"] and code:
             wf = n[key]
@@ -500,11 +507,22 @@ def manual_steps(req, n) -> list:
     if not req["gobiz_ssh_public_key"]:
         m.append({"guide": "Step 2", "what": "Generate the GoBiz SSH key pair with the molb-util onboarding tool "
                   "(npm run generate-gobiz-ssh-key), then re-run check with --gobiz-ssh-pub", "values": []})
-    for direction, dec, enc, part in (("gobiz_to_agency", "key_gobiz_to_agency_decrypt", "key_gobiz_to_agency_encrypt", "5a"),
-                                      ("agency_to_gobiz", "key_agency_to_gobiz_decrypt", "key_agency_to_gobiz_encrypt", "5b")):
-        if req["directions"][direction]["encrypted"]:
-            m.append({"guide": f"Step {part}", "what": "Create the PGP keys in the CFT portal (Tenant Manager), "
-                      "then record each key ID", "values": [n[dec], n[enc]], "record": ["key:" + n[dec], "key:" + n[enc]]})
+    reuse = " Skip a key that already exists from another team of this agency and record its ID."
+    if req["directions"]["gobiz_to_agency"]["encrypted"]:
+        k1, k2 = n["key_gobiz_to_agency_decrypt"], n["key_gobiz_to_agency_encrypt"]
+        m.append({"guide": "Step 5a", "what": (
+            f"In the CFT portal (Keys): KEY 1 `{k1}` (Sender, PGP, expiry 1 year, tags `{n['key_tag_gobiz_to_agency']}` "
+            f"+ its PGP key ID); KEY 2 `{k2}` (Receiver, PGP, paste the agency's public key from the form, tags "
+            f"`{n['key_tag_gobiz_to_slug']}` + the agency key's PGP key ID). Record each key ID." + reuse),
+            "values": [k1, k2], "record": ["key:" + k1, "key:" + k2]})
+    if req["directions"]["agency_to_gobiz"]["encrypted"]:
+        k3, k4 = n["key_agency_to_gobiz_decrypt"], n["key_agency_to_gobiz_encrypt"]
+        m.append({"guide": "Step 5b", "what": (
+            f"In the CFT portal (Keys): KEY 3 `{k3}` (Sender, PGP, expiry 1 year, tags `{n['key_tag_agency_to_gobiz']}` "
+            f"+ its PGP key ID). Generate the GoBiz PGP key pair (ECC sign and encrypt, no expiry, no passphrase, "
+            f"name `{n['gobiz_pgp_key_name']}`), then KEY 4 `{k4}` (Receiver, PGP, paste that public key, tags "
+            f"`{n['key_tag_agency_to_gobiz']}` + its PGP key ID). Record each key ID." + reuse),
+            "values": [k3, k4], "record": ["key:" + k3, "key:" + k4]})
     if req["webhook"]["wanted"]:
         m.append({"guide": "Step 6", "what": f"Create the agency webhook in the portal (zone {req['zone']}) with the URL "
                   "from the form and the password from the form export, then record its ID",
@@ -835,7 +853,7 @@ def main(argv=None):
     p.add_argument("--env", required=True, help="staging | prod (must match the form)")
     p.add_argument("--out", required=True, help="run folder")
     p.add_argument("--team", help="team name for a multi-team agency (the form has no team field)")
-    p.add_argument("--env-label", help="env part of the names (default: --env), for example stg to stay within 24")
+    p.add_argument("--env-label", help="env part of the workflow names (default: --env), for example stg to stay within 24; webhook names keep --env")
     p.add_argument("--gobiz-ssh-pub", help="GoBiz SSH public key file from guide Step 2")
     p.add_argument("--response-id", help="pick one response when the export holds several")
     p.add_argument("--allow-test", action="store_true", help="accept the TEST agency (proof of concept only)")
