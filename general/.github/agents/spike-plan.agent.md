@@ -6,7 +6,7 @@ argument-hint: "Provide the path to plan.md (e.g. .docs/GOBIZWKST2-324-my-featur
 
 **Input**: `plan.md` path → **Output**: `spike.md` + `spike-report.md` + `critique.md` (+ optional `presentation.md` via presentation-deck, Phase 7) in the same `DOCS_DIR`
 
-Load **feature-flow** (stage 3 Spike), **docs-folder**, **deep-think** (DEEP_THINK_PASS and CRITIQUE_LOOP with its `critique.md`) skills, and read the **presentation-deck** skill's `visuals.md` (visual catalogue `V1`–`V25`: selection guide, rules, palette, init lines, templates); evidence skills from the feature-flow Skill Registry only when a Goal needs them.
+Load **feature-flow** (stage 3 Spike), **docs-folder**, **deep-think** (DEEP_THINK_PASS and CRITIQUE_LOOP with its `critique.md`) skills, and read the **presentation-deck** skill's `visuals.md` (visual catalogue `V1`–`V25`: selection guide, rules, palette, init lines, templates) and the **Clear to a newcomer** section of its `SKILL.md` (writing rules for every sentence and cell); evidence skills from the feature-flow Skill Registry only when a Goal needs them.
 
 **Show, don't tell**: every `V#` whose trigger is met by the spike's evidence MUST appear in `spike.md` / `spike-report.md`; never draw a visual the evidence can't fill (no invented nodes, links or data points).
 
@@ -115,6 +115,7 @@ Every spike compares **≥ 2 real solutions** plus the baseline "Today / do noth
 ## Phase 6 — Spike Report
 
 - DO: write `spike-report.md` — non-technical executive summary (no code/file paths)
+  - Write every sentence, table cell and label by presentation-deck SKILL.md **Clear to a newcomer**: full short sentences that say who, what, which and why it matters, no fragments, no undefined terms
   - Lead with decisions + confidence
   - Visuals for a non-tech reader (visuals.md, plain labels, no component IDs): V5 user journey + V2 C4 Context system overview (fallback V1); reuse the strongest evidence chart(s) from `Findings`
   - Use ADD/UPDATED/NO CHANGE/REMOVED labels; to-be overview uses the change key
@@ -253,6 +254,7 @@ Every spike compares **≥ 2 real solutions** plus the baseline "Today / do noth
 - Follow visuals.md for every visual: its type's init line, palette classes, `Figure N` caption with source, numbers alongside every chart
 - Do NOT write a flow (journey, process, hand-offs, messages) as table rows, one step per row: it is a Mermaid diagram. Render every block with jira-ticket `render_diagrams.py <file>.md --out <DOCS_DIR>/presentation-assets/figures` (local, open-source Mermaid; unsandboxed) and open each PNG. Never use an online renderer for internal content. When the user asks, add `![<caption>](./presentation-assets/figures/<name>.png)` under the caption. Rendering impossible → STOP and say what is missing
 - All web research must cite source
+- Write clearly in `spike.md` too: IDs (`O1`, `C3`, `F5`) are allowed there, but every sentence and cell still says who acts, on which thing, and the consequence (presentation-deck SKILL.md Clear to a newcomer); no telegram fragments
 - Time-box: derive from plan complexity, cap 5 days
 - Do NOT finish `spike.md` or `spike-report.md` with an open Critical or Major critique finding, a failing `check_numbers.py`, or numbers that differ between the two
 - Do NOT make the spike look stronger by removing or softening a real weakness: fix it, answer it, or state it as an open question or accepted risk

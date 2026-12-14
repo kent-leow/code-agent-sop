@@ -1,6 +1,6 @@
 ---
 name: presentation-deck
-description: "Turn work artefacts (plan.md, spike.md, spike-report.md, investigation reports) into a short, public, decision-focused presentation.md for tech AND non-tech audiences: Background, the Solutions (each a major point with its variants and add-ons as sub-points, flowchart, pros and cons, effort), an objective multi-perspective Comparison with adjustable weights and priority scenarios, then the Recommendation, Risks, Decisions Needed and References. Plain words only, no internal codes or abbreviations. Numbered sections with a clickable contents menu and a few evidence-grounded visuals picked from a 25-type catalogue (visuals.md: architecture, C4, cloud, sequence, state, ERD, data flow, CI/CD, Gantt, burndown, line/bar/pie/scatter/heatmap, Sankey, flame graph). Use when asked to present, share, make a deck/slides, prepare a discussion doc, walk the team through a spike/plan, brief PM/devs/stakeholders, or after a spike to present results. Before it is final, Phase 5 red-teams the deck with the deep-think critique loop (senior-reviewer panel on architecture, security, effort and comparison fairness, number audit script, steelman of the runner-up, pre-mortem, regression check against the last version) until no Critical or Major finding is left, and adds the hardest expected questions with short answers. Optional Phase 6 turns the deck into a front-end-only Confluence spike page (confluence.md: native panels, status lozenges, coloured-table heatmaps and charts; the deck's diagrams rendered locally from their Mermaid source to PNG images and uploaded as page attachments; placed under the team's Spikes page) and publishes it after approval. Also use when asked to publish a spike, post to Confluence, or make a Confluence spike page."
+description: "Turn work artefacts (plan.md, spike.md, spike-report.md, investigation reports) into a short, public, decision-focused presentation.md for tech AND non-tech audiences: Background, the Solutions (each a major point with its variants and add-ons as sub-points, flowchart, pros and cons, effort), an objective multi-perspective Comparison with adjustable weights and priority scenarios, then the Recommendation, Risks, Decisions Needed and References. Plain, clear words a newcomer can follow (full short sentences that say who, what, which and why it matters, not fragments), no internal codes or abbreviations. Numbered sections with a clickable contents menu and a few evidence-grounded visuals picked from a 25-type catalogue (visuals.md: architecture, C4, cloud, sequence, state, ERD, data flow, CI/CD, Gantt, burndown, line/bar/pie/scatter/heatmap, Sankey, flame graph). Use when asked to present, share, make a deck/slides, prepare a discussion doc, walk the team through a spike/plan, brief PM/devs/stakeholders, or after a spike to present results. Before it is final, Phase 5 red-teams the deck with the deep-think critique loop (senior-reviewer panel on architecture, security, effort and comparison fairness, number audit script, steelman of the runner-up, pre-mortem, regression check against the last version) until no Critical or Major finding is left, and adds the hardest expected questions with short answers. Optional Phase 6 turns the deck into a front-end-only Confluence spike page (confluence.md: native panels, status lozenges, coloured-table heatmaps and charts; the deck's diagrams rendered locally from their Mermaid source to PNG images and uploaded as page attachments; placed under the team's Spikes page) and publishes it after approval. Also use when asked to publish a spike, post to Confluence, or make a Confluence spike page."
 metadata:
   category: communication
   tier: standard
@@ -20,7 +20,7 @@ Load **docs-folder**, **feature-flow** and **deep-think** (CRITIQUE_LOOP and its
 - **Short**: read in ≤ 10 minutes, aim ≤ 250 lines of Markdown. Evidence, research, hypotheses, scoring workings and source lists stay in `spike.md` / `spike-report.md` and are linked, not copied. Cut anything nobody needs in order to decide
 - **Solution-led**: solutions are the major points; variants and add-ons are sub-points under the solution they belong to
 - **Neutral until section 4**: solutions are explained and compared before any recommendation. Nothing before section 4 (title, description, contents, diagrams, table order, colours, icons) hints at the preferred solution
-- **Plain words**: see [No abbreviations](#no-abbreviations)
+- **Plain and clear**: see [No abbreviations](#no-abbreviations) and [Clear to a newcomer](#clear-to-a-newcomer)
 - **Visual**: a few decisive visuals, not every possible one (budget in [Visuals](#visuals))
 - **Public-safe**: no secrets, tokens, IPs, hostnames, account IDs, personal data, internal jokes
 - **One scrolling document**: never slide syntax (`marp: true`, front matter, `---` between slides)
@@ -36,6 +36,27 @@ The reader must never decode anything.
 - No shorthand: "production" not "prod", "environment" not "env", "configuration" not "config", "story points" not "SP", "for example" not "e.g.", "versus" not "vs"
 - Acronyms only when they are the everyday name of the thing (API) — spell out on first use and list in the Glossary. Otherwise use words
 - Name each solution and variant by what it does, 1-3 plain words, and reuse that exact name everywhere
+
+## Clear to a newcomer
+
+Short helps only while it stays clear. Write for someone who joined today, never saw the ticket and reads the page without the presenter. A full short sentence beats a cryptic fragment.
+
+Every sentence, table cell, `In short` line and diagram label:
+- **Says who, what and which**: name the person or team, the action and the thing it acts on. Never leave a bare "another team", "it", "the system", "changes" or "the runtime". Name the team and what it owns on first use, and name the kind of change
+- **Says why it matters**: when a fact has a consequence for the reader, add it with "so" or "because". For example: "The API can only create, so changes to an existing setup are still done by hand"
+- **Uses everyday words**: "where their bot runs", not "runtime". "The agency's daily file transfers", not "transfers". If a technical term must stay, explain it in the same sentence on first use and list it in the Glossary
+- **Holds one idea**: no `;` chains and no stacked clauses. Split them into two sentences or two rows
+- **Keeps the small words** (the, a, is, to, of): no telegram style. Drop a word only when the meaning survives without it
+- **Lets meaning set the length**: a cell is one complete idea, usually 8 to 15 words; a sentence is at most 20 words. If a cell needs more, split the row or move the detail to `spike.md`; never cut words until the meaning is lost
+- **Gives every number its unit and what it counts**: "10 of the 16 requests in 2026 were changes to existing setups", not "10 of 16"
+
+| Too short to follow | Clear |
+|---|---|
+| Another team's runtime to change | The team that runs the bot must change its cloud setup before it can do this |
+| Live agency transfers depend on it | A wrong change in production can stop an agency's daily file transfers |
+| It waits on an engineer; the API creates only, so changes stay manual | Every request waits until an engineer is free. The API can only create new setups, so changes are still done by hand |
+
+**Newcomer test**: read each line as that newcomer. Would they ask "which one?", "what is that?" or "so what?" If yes, rewrite it. Diagram labels may be short noun phrases, but they still name the thing: "Slack bot", not "Bot".
 
 ## First-principles thinking (private)
 
@@ -68,9 +89,9 @@ Run before writing; only its outcome appears (section 1.3 and section 2.5):
 The comparison is built and scored **before** the recommendation is chosen, and it must be wide enough that changing priorities can change the answer.
 
 - DO: pick **≥ 14 aspects across ≥ 6 perspectives** from the catalogue (reuse spike criteria; add domain aspects). Drop an aspect only when every solution is identical on it — then list it in one line "Same for every solution: …"
-- DO: for each aspect write "Best looks like" (≤ 6 words), the same yardstick for every column
+- DO: for each aspect write "Best looks like" (≤ 8 words, names what is measured), the same yardstick for every column
 - DO: set weights **before scoring**: perspective weights sum to 100, split across their aspects; one plain reason per perspective, grounded in plan/ticket priorities
-- DO: score **row by row** (one aspect across all columns, then the next), 1-5 against the yardstick, with a ≤ 6-word fact per cell. No fact → `≈` and the cell is an estimate. Ties allowed. "Keep today's way" is always a column
+- DO: score **row by row** (one aspect across all columns, then the next), 1-5 against the yardstick, with a short fact per cell (≤ 10 words) that names the thing it measures and reads clearly without the column header. No fact → `≈` and the cell is an estimate. Ties allowed. "Keep today's way" is always a column
 - DO: include aspects where every solution is weak; no adjectives ("elegant", "simple"), only facts; no ⭐ or highlight in comparison tables
 - DO: total = Σ(score × weight) / 5 → out of 100. Hard limits (security rule, external blocker with no date) are a separate "Must pass" row: ❌ means the solution can't be chosen regardless of total
 - DO: run the **priority scenarios** (fixed presets below, plus any the audience cares about): recompute totals per scenario, record the top solution and its margin. A winner that changes across scenarios is a decision for the group, not hidden
@@ -120,7 +141,7 @@ Sections always in this order. Drop a sub-section only when it has nothing to sa
 ### 1.1 How it works today
 One flowchart of today's journey (+ one system picture only if the problem lives in the architecture). One-line caption
 ### 1.2 The problem
-Situation → Complication → Question in 3 short lines. Up to 3 headline numbers (big-number table) and at most one chart, only if it makes the problem obvious
+Situation → Complication → Question in 3 short, complete sentences (see [Clear to a newcomer](#clear-to-a-newcomer)). Up to 3 headline numbers (big-number table) and at most one chart, only if it makes the problem obvious
 ### 1.3 What any solution must do
 3-5 rows: | Any solution must | Because | — plain words. One line for scope: "Not part of this decision: …"
 ### 1.4 What the tools cannot do yet
@@ -138,7 +159,7 @@ Map flowchart: one node per solution, its variants and add-ons as sub-nodes, sto
 #### 2.2.1 How it works
 End-to-end flowchart (trigger → every actor and system → outcome) + caption. At most one more visual, only for what is unique to this solution (for example a sequence, state or architecture view)
 #### 2.2.2 Pros and cons
-| 👍 Pros | 👎 Cons | — ≤ 4 rows, one fact per cell
+| 👍 Pros | 👎 Cons | — ≤ 4 rows; each cell one complete fact that says who or what is affected and why it matters
 #### 2.2.3 Effort and blockers
 | Work | Story points | — ≤ 5 rows + **Total**. Then one line: "Blocked by: …" or "No blockers"
 #### 2.2.4 Variant <name>
@@ -201,7 +222,7 @@ Only if engineers need something to verify the decision (limits, endpoints, fiel
 - **Headings**: `## N. Title`, `### N.M Title`, `#### N.M.K Title`. Only letters, digits, single spaces, commas and the leading number's dots — no emoji, `-`, `/`, `&`, `:`, `(`, `)`, `—` (they break anchors across GitLab/GitHub/VS Code). Every heading unique
 - **Anchors**: slug = heading text → lowercase → delete every char except letters, digits, spaces, `-` → spaces to `-`. `#### 2.2.1 How it works` → `#221-how-it-works`. Contents lists every heading to level 4 except `Contents`; each top-level section ends with `[↑ Back to contents](#contents)`
 - **Cross-references**: section links only (`see [3.3](#33-if-priorities-change)`). No forward link to section 4 from sections 1-3
-- **Length**: paragraphs ≤ 2 sentences; table cells ≤ 8 words; prefer table > bullets > prose; every `##` opens with one `> 💡 **In short:**` line (section 4 opens with the ⭐ line instead)
+- **Length**: paragraphs ≤ 2 sentences of ≤ 20 words each; a table cell is one complete idea (usually 8 to 15 words; score cells in 3.1 ≤ 10 words), per [Clear to a newcomer](#clear-to-a-newcomer); prefer table > bullets > prose; every `##` opens with one `> 💡 **In short:**` line (section 4 opens with the ⭐ line instead)
 - **Icons** carry meaning, one per cell max: ✅ ❌ ⛔ 🔗 👤 ⚙️ 🗄️ 🌐 ⏳ and the 🟥🟧🟨🟩 score scale. ⭐ appears only in section 4 and the Decisions table
 - **Callouts**: `> 💡 **In short:**` · `> ⭐ **Recommended:**` (section 4 only) · `> ⚠️ **Watch out:**` (max one per section)
 - **Tone**: neutral and factual everywhere; even the recommendation states evidence, never persuasion
@@ -220,7 +241,7 @@ Only if engineers need something to verify the decision (limits, endpoints, fiel
 | 3 | The side-by-side table is the heatmap · bar chart of totals · effort versus value scatter |
 | 4.2 | Gantt (real dates) or phases flowchart · burndown only if sprints are given |
 
-- Plain labels in every visual — no codes (see No abbreviations); visual codes from visuals.md are for authoring, never written into the file
+- Plain labels in every visual that name the thing ("Slack bot", not "Bot") — no codes (see No abbreviations); visual codes from visuals.md are for authoring, never written into the file
 - Caption: `*Figure N. What it shows.*` — add "Details in [spike.md](./spike.md)" when it comes from there; no finding codes
 - Comparison visuals use one colour for every solution; no highlight before section 4
 - **Render and look**: render every block with jira-ticket `render_diagrams.py presentation.md --out <DOCS_DIR>/presentation-assets/figures`. It uses Mermaid (open source), run locally in a headless browser, unsandboxed; each PNG is the diagram's screenshot. Open every PNG and fix the source until labels are whole. Never use online renderers or share links (mermaid.ink, kroki.io, mermaid.live): they send the diagram text to an outside server. Can't render (no Node.js 22.13 or later, no Chrome, Chromium or Edge) → STOP and say what is missing; never swap a diagram for a table
@@ -233,6 +254,7 @@ Only if engineers need something to verify the decision (limits, endpoints, fiel
 - **Fairness attack**: blind test of 3.1 (hide the column names: do the cells still read fairly?); every must-pass rule applied to every column; scenario margins under 3 points called a tie in 3.3
 - **Number attack**: `check_numbers.py` passes; every number in an `In short` line, the ⭐ line, 4.1, 4.2 and the Decisions table equals the number in the section it summarises; phases in 4.2 add up to the solution totals
 - **Omission attack**: diff against PREVIOUS: every removed risk, row, constraint or caveat is intentional; every harvested item used or set aside
+- **Newcomer attack**: apply the [newcomer test](#clear-to-a-newcomer) to every `In short` line, table cell and label. Flag every fragment that leaves out who, which or so-what, and every term used before it is explained
 - **Leader attack**: the 6 questions the panel found hardest are answered in the body, and listed with short answers in the section 5 "Question we expect" table
 - Fix → recompute everything downstream (totals, scenarios, charts, quadrant, recommendation, Decisions) → repeat until the loop exits `PASS`. `BLOCKED` → STOP and ask the user
 
@@ -248,6 +270,7 @@ Only if engineers need something to verify the decision (limits, endpoints, fiel
 | Solutions | 2-3 solutions, each with flow, pros and cons, effort total; variants and add-ons are sub-sections of their solution |
 | Comparison | ≥ 14 aspects across ≥ 6 perspectives; yardstick per aspect; weights sum to 100; "Keep today's way" column; must-pass row; scenarios table present; no adjectives or ⭐ in 3.1 |
 | Plain words | grep finds no ID patterns (`\b[OCFHV][0-9]+\b`, `\b[0-9][A-Z]\b`), no `SP`, `e.g.`, `vs`, `prod`, `env`, `config`; every acronym is in the Glossary |
+| Clear | Every sentence, cell and label passes the newcomer test: it says who, what and which, and why it matters where there is a consequence; no `;` chains in cells; no undefined term |
 | Short | ≤ ~250 lines; no hypotheses, research, source-coverage, visual-index or estimation sections; pros/cons ≤ 4 rows |
 | Format | No `marp:`, no YAML front matter, exactly one `---` (after Contents) |
 | Links | Every `](#...)` matches a heading slug; Contents covers `##`-`####`; every relative link or image exists |

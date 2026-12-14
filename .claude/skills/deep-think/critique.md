@@ -53,7 +53,7 @@
 | Budget holder | Running cost, people time | What does it cost to run and maintain each year, including people? What's the payback against today's cost at the measured volume? |
 | Requester advocate | The person waiting | How long does the requester wait, and how do they see progress or errors? What do they do when it fails? |
 | Devil's advocate | The answer is wrong | Argue for the runner-up and for doing nothing. Which single fact, if wrong, flips the recommendation? Is any must-pass rule applied to one option and not another? |
-| Newcomer | Can I follow this cold? | Which term is undefined? Where does the story jump? Which number has no unit or date? Could a sentence be quoted out of context to mislead? |
+| Newcomer | Can I follow this cold? | Which sentence or cell makes me ask "which one?", "what is that?" or "so what?" (a fragment that leaves out who acts, on which thing, or the consequence)? Which term is undefined? Where does the story jump? Which number has no unit or date? Could a sentence be quoted out of context to mislead? |
 
 ## 4. Loophole sweep
 
@@ -67,14 +67,14 @@
 | Recommendation | Survives the steelman · addresses the top pre-mortem cause · first step cheap, reversible and proves the riskiest assumption · switch or stop trigger measurable (a number, a date, an event) · says what we will **not** do · names who decides |
 | Risks and unknowns | Each risk has likelihood, impact, mitigation and the residual after it · each unknown has an owner, a due point and what it changes · "Unknown" likelihood has a way to learn it |
 | Omissions and consistency | Every harvested item used or set aside with a reason · nothing dropped since `PREVIOUS` by accident · reviewer comments on the card answered · spike, report, deck and page tell the same numbers and the same story |
-| Communication | Neutral before the recommendation (deck and page) · plain words · each section answers one question · the summary lines alone tell the story · hedged exactly as much as the evidence |
+| Communication | Neutral before the recommendation (deck and page) · plain words · full short sentences, not telegram fragments: each line says who, what and which, and why it matters (presentation-deck SKILL.md Clear to a newcomer) · each section answers one question · the summary lines alone tell the story · hedged exactly as much as the evidence |
 
 ## 5. Severity and verdicts
 
 | Severity | Means | Examples |
 |---|---|---|
 | Critical | The document is wrong or unsafe | Arithmetic error · untraceable or false fact · mixed estimation basis · security hole in the proposed design · the recommendation flips under the audience's own priorities · must-pass rule violated or applied unevenly |
-| Major | A senior reviewer would stop the meeting | Leader question with no answer in the artefact · material constraint without its consequence · hidden work worth more than about 20% of an estimate · unfair or unsupported cell · pre-mortem cause unmapped · item dropped since the last version without reason · conflict between artefacts |
+| Major | A senior reviewer would stop the meeting | Leader question with no answer in the artefact · material constraint without its consequence · hidden work worth more than about 20% of an estimate · unfair or unsupported cell · pre-mortem cause unmapped · item dropped since the last version without reason · conflict between artefacts · an `In short` line, problem statement, must-do row, pro or con, or the recommendation that a newcomer can't follow without the presenter |
 | Minor | Polish | Wording, order, a clearer label, a missing unit |
 
 | Verdict | When |

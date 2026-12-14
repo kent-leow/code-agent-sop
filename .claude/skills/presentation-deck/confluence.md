@@ -100,7 +100,7 @@ last-validated: <YYYY-MM-DD>
 ## 2. Today and the problem
 <Today's journey: the deck's flowchart as a ```mermaid image (section 5)> · *Figure 1. …*
 | <headline number> | <headline number> | <headline number> |   ← big-number row, ≤ 3
-> [!NOTE] The problem | Situation → complication → question in 3 short lines
+> [!NOTE] The problem | Situation → complication → question in 3 short, complete sentences
 | Any solution must | Because |   ← 3-5 rows · one line "Not part of this decision: …"
 > [!WARNING] What the tools cannot do yet | <one line: the limit that shapes every option>
 | Need | Possible today | What it means for each option |   ← the deck's 1.4, plain words; ✅ / ❌ / ⏳ (announced, no date)
@@ -216,7 +216,7 @@ Not allowed: raw HTML, relative links (Confluence can't reach the repo), PlantUM
 | Figures look right | Every PNG in `confluence/figures/` was opened and checked: labels whole, nothing cut, readable at page width |
 | Flows are pictures | The step-table grep below finds nothing, and no other table lists the steps of a flow in order. Today's journey and each option's flow are images |
 | Limits stated | Section 2 has the "What the tools cannot do yet" table. Each missing operation names its consequence for every option |
-| Plain words | Same rules as the deck; every term in section 1 is used on the page |
+| Plain and clear | Same rules as the deck (SKILL.md No abbreviations and Clear to a newcomer); the page is read cold, so every sentence, cell and label passes the newcomer test; every term in section 1 is used on the page |
 | Neutral | Pre-read mode: no recommendation hint before section 5 |
 | Short | ≤ 5 minutes to read: ≤ ~150 Markdown lines outside tables |
 | Placement | Path and title follow section 3; the user confirmed them |
