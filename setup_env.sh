@@ -63,6 +63,8 @@ add_group cft "CFT Admin API (staging)" "GoBiz STG app for the CFT Admin API (Te
 add_var cft CFT_STG_TENANT_ID text 1 "" "Directory (tenant) ID" "Guide PDF → GoBiz STG App Credentials → Directory (Tenant) ID"
 add_var cft CFT_STG_CLIENT_ID text 1 "" "Client ID (GoBiz STG app)" "Guide PDF → GoBiz STG App Credentials → Client ID"
 add_var cft CFT_STG_CLIENT_SECRET secret 1 "" "Client secret" "Guide PDF → Client Secret (valid 1 year; rotate per the guide)"
+add_var cft CFT_STG_SCOPE text 0 "" "Token scope (optional)" "Empty = api://1d52a527-ce0f-4fc2-9bbe-b6647009a67a/.default (staging); cft-admin-api skill"
+add_var cft CFT_STG_PROJECT_ID text 0 "" "CFT project ID (optional)" "Empty = 01HKNY9FQR83XA52QTV0ZTKT3E (GoBiz staging project); cft-admin-api skill"
 add_var cft CFT_STG_WORKFLOW_ID text 0 "" "Test workflow ID (read-only test)" "Staging workflow ULID (26 chars) from the CFT portal; used only for GET /admin/workflows/{id}"
 add_var cft CFT_STG_APPLICATION_ID text 0 "" "Test application ID (read-only test)" "Staging application ULID (26 chars) from the CFT portal; used only for GET /admin/applications/{id}"
 

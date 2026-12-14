@@ -117,6 +117,7 @@ Load a skill only when the step needs it. Profile: **all** = every variant · **
 | Application logs, error rates, traces | opensearch-logs | gobiz | 1, 3, 8, 9, 11 |
 | Data state, schema, volumes (prod read-only) | postgres-query | gobiz | 1, 3, 5, 8, 9 |
 | ECS / RDS / SQS / CloudWatch / infra limits | aws-access | gobiz | 1, 3, 11 |
+| CFT onboarding from a form export: check, plan, approved Admin API calls, job settings, run report (POC, staging) | cft-admin-api | gobiz | side workflow |
 | Post-deploy health verdict per app (ECS, ALB, logs before vs after) | production-sanity-check | gobiz | 8, 11 |
 | Deploys + merges around an onset time | change-timeline | gobiz | 1, 9, 11 |
 | Branch, worktree, commit, MR, pipeline loop | git-workflow | gobiz | 6, 7, 9 |
@@ -131,7 +132,7 @@ Load a skill only when the step needs it. Profile: **all** = every variant · **
 | MR diff vs Jira AC | mr-evaluation | workspace | 7 |
 | Incident discussions | slack-search | workspace | 1 |
 
-Side workflows (outside the feature flow): understand-anything (agent, explain anything → `tldr.md`; uses any evidence skill above) · apex-onboarding · cft-agency-onboarding (cft-onboarding) · env-chope (agent) · fix-vulnerabilities.
+Side workflows (outside the feature flow): understand-anything (agent, explain anything → `tldr.md`; uses any evidence skill above) · apex-onboarding · cft-agency-onboarding (cft-onboarding) · cft-admin-api (cft-auto-onboarding, POC) · env-chope (agent) · fix-vulnerabilities.
 
 ### Availability
 

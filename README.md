@@ -226,6 +226,7 @@ Extended variant only.
 | `production-sanity-check` | Post-deploy verdict per app (ECS, ALB, logs before vs after), prod by default (read-only) | sanity check, did the deploy succeed |
 | `investigate-apex` | APEX Cloud API failures → Mermaid incident report | apex failure, correlation id |
 | `cft-onboarding` | CFT agency onboarding checklist from the live Confluence guide | cft, sftp to https |
+| `cft-auto-onboarding` | CFT onboarding from the form export: check, plan, approved Admin API calls, job settings, run report (POC, staging) | cft auto onboarding, cft form csv |
 | `fix-vulnerabilities` | Fetch all GitLab security findings, fix each, re-sync | fix vulnerabilities, CVE fix |
 
 [↑ Back to contents](#contents)
@@ -266,6 +267,7 @@ Extended variant only. All network scripts are read-only unless stated.
 | `investigate-apex` | APEX log search + failure-path tracing |
 | `apex-onboarding` | APEX API Portal onboarding checklist per scenario |
 | `cft-agency-onboarding` | CFT checklist derived from the live Confluence guide |
+| `cft-admin-api` | CFT Admin API through the call runner: form check, call plan, guarded creates, encrypted one-time secrets, job settings, run report (POC: production refused) |
 | `fix-vulnerabilities` | GitLab vulnerability fetch + report |
 
 [↑ Back to contents](#contents)
@@ -445,6 +447,7 @@ python3 -m unittest discover -s tests -t .
 | `test_docs_validator.py` | `.docs/` naming: Jira key, investigation topics, fix logs |
 | `test_check_numbers.py` | deep-think number audit: weighted totals, weights sum to 100, effort sums with ranges, chart values match totals |
 | `test_confluence_render.py` | Confluence page converter: panels, lozenges, coloured cells, charts, task lists, Mermaid as image attachments (caption alt text, width, stale or missing render refused); refuses PlantUML, raw HTML, relative links |
+| `test_cft_admin_api.py` | CFT form check and call plan, call guards (no network when refused, production off), recorded IDs, in-runner secret encryption, job settings shape, run report, no secret in any output |
 | `test_render_diagrams.py` | Diagram renderer with a stub `mmdc`: every block rendered, manifest sizes, unchanged skipped, failures reported, output accepted by the converter |
 
 Offline — no network or real credentials. Run after editing agents/skills and after broadcast-sync.

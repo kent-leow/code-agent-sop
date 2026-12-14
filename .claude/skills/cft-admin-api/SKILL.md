@@ -11,7 +11,9 @@ metadata:
 
 # CFT Admin API
 
-**Input**: FormSG export CSV (`Response ID` header row, one response) + env → **Output**: run folder with `request.json`, `run-plan.json` / `run-plan.md`, `ids.json`, `calls.jsonl`, `secrets.enc.json`.
+**Input**: FormSG export CSV (`Response ID` header row, one response) + env → **Output**: run folder with `request.json`, `run-plan.json` / `run-plan.md`, `ids.json`, `calls.jsonl`, `secrets.enc.json`, `job-config/`, `run-report.md`.
+
+Driven by the `cft-auto-onboarding` command.
 
 Naming and settings follow the Confluence "CFT: Guide for Devs" (page `283475666`). The **cft-agency-onboarding** skill reads the live guide; when the guide and this skill disagree, the live guide wins and this skill is updated.
 
@@ -40,7 +42,7 @@ Naming and settings follow the Confluence "CFT: Guide for Devs" (page `283475666
 
 | Class | Operations | Staging | Production |
 |---|---|---|---|
-| offline | `check`, `plan` | run | run |
+| offline | `check`, `plan`, `record`, `config`, `report` | run | run |
 | read | `selftest`, `health`, `read-app`, `read-workflow` | run | refused in POC |
 | write | `create <step>` | show the step, get the developer's yes, then `--write`; one create per yes | refused in POC; after the switch: `--write --confirm-prod "create <step>"` only after the user confirms twice |
 
@@ -62,6 +64,9 @@ Naming and settings follow the Confluence "CFT: Guide for Devs" (page `283475666
 | `python3 $S/cft_call.py --env staging --run <run> selftest` | Runner reachable; in-runner encryption round trip | ECS Exec |
 | `python3 $S/cft_call.py --env staging --run <run> health \| read-app ID \| read-workflow ID` | One read through the runner; prints status and non-secret fields | ECS Exec + token |
 | `python3 $S/cft_call.py --env staging --run <run> --write create "<step name>"` | One create; records the result in `ids.json`, `calls.jsonl`, `secrets.enc.json` | ECS Exec + token |
+| `python3 $S/cft_onboard.py record <run> --name NAME --id ID [--kind app\|workflow\|key\|webhook]` | Records an ID made by a person in the portal (keys, webhooks, an existing GoBiz app); refuses a bad ID or a different ID for a recorded name | none |
+| `python3 $S/cft_onboard.py config <run> --out <run>/job-config` | Ready-to-paste `application-<env>.yml` blocks for `molb-sftp-send-to-agency-job` / `molb-sftp-receive-from-agency-job` and the Terragrunt variable names (username = GoBiz app clientId; sensitive values from molb-util `npm run generate-terragrunt-config`) | none |
+| `python3 $S/cft_onboard.py report <run> --out <run>/run-report.md` | Request summary, call results and IDs, steps left for a person, where the encrypted secrets are, next actions | none |
 
 Exit codes: 0 ok · 1 refused, usage or runner error · 2 form problems (`check`) · 3 CFT answered with an error (recorded).
 
@@ -72,8 +77,24 @@ Calls need **unsandboxed** execution (AWS SSO cache, network). AWS SSO expired �
 1. **Check**: `cft_onboard.py check`. Exit 2 → show the problem list, stop; nothing was written.
 2. **Plan**: `cft_onboard.py plan` → show `run-plan.md` (call table + steps for a person).
 3. **Reach**: `cft_call.py selftest`, then `health`.
-4. **Approve and create**, in plan order: show the step's body, ask the developer's yes, run `create "<step>" --write`. Steps marked ⛔ or waiting for IDs are done by a person first (portal); their IDs are recorded before the dependent create.
-5. Stop on the first error; report `ids.json`.
+4. **Approve and create**, in plan order: show the step's body, ask the developer's yes, run `create "<step>" --write`. Steps marked ⛔ or waiting for IDs are done by a person first (portal), then `record`ed before the dependent create.
+5. Stop on the first error; never retry a create on your own.
+6. **Job settings**: `config` → the user pastes them, adds the KMS values (molb-util) and opens the merge request.
+7. **Report**: `report` → `run-report.md` in the ticket folder is the run's record.
+
+## Production switch (POC → active)
+
+All of these, then set `status: active` in this file (one reviewed change):
+
+| # | Needed | Check |
+|---|---|---|
+| 1 | Production PrivateLink endpoint + private DNS for the CFT Admin API in the production VPC | `health` from the production runner returns 200 |
+| 2 | A production call runner with its own least-privilege role that does not put the token in the audit log (not ECS Exec into an app task) | security review done |
+| 3 | `CFT_PROD_TENANT_ID`, `CFT_PROD_CLIENT_ID`, `CFT_PROD_CLIENT_SECRET`, `CFT_PROD_SCOPE`, `CFT_PROD_PROJECT_ID`, `CFT_PROD_RUNNER_CLUSTER`, `CFT_PROD_RUNNER_SERVICE`, `CFT_PROD_RUNNER_CONTAINER` | `setup_env.sh` |
+| 4 | `CFT_PROD_RUNNER_READY=1` | set only after 1–3 |
+| 5 | One staging run end to end with a real create (quota raised) | `run-report.md` in the ticket |
+
+Until then `cft_call.py --env prod` refuses before any network call. After the switch every production call also needs `--confirm-prod "<op> <target>"` after the user confirms twice.
 
 ## Errors
 

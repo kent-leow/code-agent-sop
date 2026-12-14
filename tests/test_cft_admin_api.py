@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -310,6 +311,112 @@ class CallPlan(Base):
         r = self.onboard("plan", str(p), "--out", str(self.run_dir))
         self.assertEqual(r.returncode, 1)
         self.assertIn("not a request.json", r.stderr)
+
+
+class JobSettingsAndReport(Base):
+    both = {"Do you require file transfer from Agency to GoBusiness?": "Yes",
+            "Do you require file encryption from Agency to GoBusiness?": "Yes"}
+
+    def record(self, name, id_, *extra):
+        return self.onboard("record", str(self.run_dir), "--name", name, "--id", id_, *extra)
+
+    def config(self):
+        return self.onboard("config", str(self.run_dir), "--out", str(self.run_dir / "job-config"))
+
+    def report(self):
+        r = self.onboard("report", str(self.run_dir), "--out", str(self.run_dir / "run-report.md"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return (self.run_dir / "run-report.md").read_text()
+
+    def test_record_checks_id_name_and_overwrite(self):
+        self.plan(response())
+        self.assertEqual(self.record("gobiz (nea)", "not-a-ulid").returncode, 2)
+        self.assertIn("not a name in this run", self.record("nobody", APP_ID).stderr)
+        r = self.record("gobiz (nea)", APP_ID)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.record("gobiz (nea)", APP_ID).returncode, 0)  # same ID again is fine
+        self.assertIn("already recorded", self.record("gobiz (nea)", KEY_ID).stderr)
+        r = self.record("staging-cft-notification-service", KEY_ID)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        items = json.loads((self.run_dir / "ids.json").read_text())["items"]
+        self.assertEqual(items["app:gobiz (nea)"]["id"], APP_ID)
+        self.assertEqual(items["webhook:staging-cft-notification-service"]["source"], "manual")
+        self.assertEqual(self.record("other-key", KEY_ID, "--kind", "key").returncode, 0)
+
+    def test_config_both_directions_match_job_yaml(self):
+        self.plan(response(**self.both))
+        self.record("gobiz (nea)", APP_ID)
+        r = self.config()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = self.run_dir / "job-config"
+        send = (out / "send-to-agency-job.application-staging.yml.txt").read_text()
+        recv = (out / "receive-from-agency-job.application-staging.yml.txt").read_text()
+        self.assertIn("molb-sftp-send-to-agency-job/src/main/resources/application-staging.yml", send)
+        self.assertIn("\n".join(["      NEA:", "        root:", "        upload-folders:",
+                                 "          gobiz-to-nea-staging:",
+                                 "            encryption-key: ${MOLB_PGP_FILE_ENCRYPTION_NEA_PUBLIC_KEY_BASE64}",
+                                 "        sftp-credentials:", "          username: ${MOLB_INTERNET_CFT_NEA_USER_NAME}",
+                                 "          password: ${MOLB_INTERNET_CFT_NEA_PASSWORD}",
+                                 "          privateKey: ${MOLB_INTERNET_CFT_NEA_PRIVATE_KEY}"]), send)
+        self.assertIn("\n".join(["        NEA:", "          agencyCode: NEA", "          download-folders:",
+                                 "            nea-to-gobiz-staging:",
+                                 "              decryption-key: ${MOLB_SFTP_PGP_FILE_ENCRYPTION_NEA_RECEIVER_PRIVATE_KEY_BASE64}",
+                                 "          sftp-credentials:"]), recv)
+        self.assertTrue(recv.rstrip().endswith("passphrase:"))
+        tg = (out / "terragrunt-staging.txt").read_text()
+        self.assertIn(f'MOLB_INTERNET_CFT_NEA_USER_NAME = "{APP_ID}"', tg)
+        self.assertIn("deploy_fargate/staging/staging/terragrunt.hcl", tg)
+        self.assertIn('MOLB_SFTP_PGP_FILE_ENCRYPTION_NEA_RECEIVER_PRIVATE_KEY_BASE64 = "<KMS ciphertext', tg)
+        self.assertIn("npm run generate-terragrunt-config", tg)
+        for line in send.splitlines() + recv.splitlines():
+            m = re.match(r"\s+([a-z0-9-]+-(?:staging|stg)):", line)
+            if m:
+                self.assertLessEqual(len(m.group(1)), 24)
+
+    def test_config_one_direction_without_gobiz_id(self):
+        self.plan(response(**{"Do you require file encryption from GoBusiness to Agency?": "No"}))
+        r = self.config()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("missing: app:gobiz (nea)", r.stdout)
+        files = sorted(p.name for p in (self.run_dir / "job-config").iterdir())
+        self.assertEqual(files, ["send-to-agency-job.application-staging.yml.txt", "terragrunt-staging.txt"])
+        send = (self.run_dir / "job-config" / files[0]).read_text()
+        self.assertIn("gobiz-to-nea-staging: {}  # no encryption", send)
+        tg = (self.run_dir / "job-config" / "terragrunt-staging.txt").read_text()
+        self.assertIn("not recorded yet", tg)
+        self.assertNotIn("MOLB_PGP_FILE_ENCRYPTION_NEA", tg)
+
+    def test_report_lists_results_manual_steps_and_no_secret(self):
+        self.plan(response(), extra=("--gobiz-ssh-pub", CallPlan.gobiz_key(self)))
+        ids = {"schema": 1, "env": "staging", "items": {
+            "app:gobiz (nea)": {"name": "gobiz (nea)", "kind": "app", "id": None, "status": 429,
+                                "code": "QUOTA_EXCEEDED", "message": "quota"},
+            "app:nea": {"name": "nea", "kind": "app", "id": None, "status": "unknown", "code": "runner_timeout"}}}
+        (self.run_dir / "ids.json").write_text(json.dumps(ids))
+        (self.run_dir / "calls.jsonl").write_text(json.dumps({"op": "create", "target": "gobiz (nea)", "status": 429}) + "\n")
+        md = self.report()
+        self.assertIn("| 1 | app | `gobiz (nea)` | ❌ 429 | QUOTA_EXCEEDED | — |", md)
+        self.assertIn("| 2 | app | `nea` | ⚠️ unknown outcome | runner_timeout | — |", md)
+        self.assertIn("| 3 | workflow | `gobiz-to-nea-staging` | not run |", md)
+        self.assertIn('--name "gobiz-uses-this-public-key-to-encrypt-files-via-cft-to-nea"', md)
+        self.assertIn("Check the portal for `nea`", md)
+        self.assertIn("ask the CFT team", md)
+        self.assertIn("not written yet", md)
+        self.assertNotIn(SECRET, md)
+        self.assertNotIn(EMAIL, md)
+
+    def test_report_after_success_shows_ids_and_secret_location(self):
+        self.plan(response(), extra=("--gobiz-ssh-pub", CallPlan.gobiz_key(self)))
+        self.record("gobiz (nea)", APP_ID)
+        (self.run_dir / "secrets.enc.json").write_text(json.dumps({"app:gobiz (nea)": {
+            "key": "~/.cft-onboarding/run/key.pem", "scheme": "RSA-OAEP", "fields": {"sftpClientPassword": "Y2lwaGVy"}}}))
+        self.config()
+        md = self.report()
+        self.assertIn(f"| 1 | app | `gobiz (nea)` | ✅ recorded | — | {APP_ID} |", md)
+        self.assertIn("sftpClientPassword — RSA-OAEP ciphertext", md)
+        self.assertIn("openssl pkeyutl -decrypt", md)
+        self.assertIn("`job-config/terragrunt-staging.txt`", md)
+        self.assertNotIn("Y2lwaGVy", md)
 
 
 APP_ID = "01M891BQJZRNT65VNQ3QGTBC0X"
@@ -651,6 +758,10 @@ class KeyHelpers(unittest.TestCase):
         self.assertIsNone(self.m.normalize_ssh_key("-----BEGIN OPENSSH PRIVATE KEY-----\nabc")[0])
         wrong_type = base64.b64encode(struct.pack(">I", 11) + b"ssh-ed25519" + b"x" * 32).decode()
         self.assertIsNone(self.m.normalize_ssh_key(f"ssh-rsa {wrong_type}")[0])
+        ed = base64.b64encode(struct.pack(">I", 11) + b"ssh-ed25519" + struct.pack(">I", 32) + b"e" * 32).decode()
+        self.assertIsNone(self.m.normalize_ssh_key(f"ssh-ed25519 {ed}")[0])  # agency key: guide 4.1 wants ssh-rsa
+        self.assertEqual(self.m.normalize_ssh_key(f"ssh-ed25519 {ed} gobiz", self.m.GOBIZ_SSH),
+                         (f"ssh-ed25519 {ed}", None))  # GoBiz key from molb-util Step 2
 
     def test_pgp_forms(self):
         self.assertIsNone(self.m.check_pgp_public_key(pgp_block())[1])

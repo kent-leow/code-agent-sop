@@ -9,6 +9,12 @@ Subcommands (problems -> one `field: reason` line each on stderr; exit 0 ok · 1
   plan  <DIR/request.json> --out DIR
         Builds the CFT calls in the guide's order and names (GoBiz app, agency app, workflows) plus
         the steps left for a person -> DIR/run-plan.json + DIR/run-plan.md.
+  record <DIR> --name NAME --id ID [--kind app|workflow|key|webhook]
+        Records an ID made by a person in the portal (keys, webhooks, an existing app) into DIR/ids.json.
+  config <DIR> --out OUT
+        Ready-to-paste job settings (guide Step 9) for the send and receive jobs + Terragrunt variable names.
+  report <DIR> --out FILE [--config OUT]
+        Run report: request summary, call results and IDs, steps left for a person, where secrets are, next actions.
 
 Never copied into any output: the webhook password and the contact email from the form.
 Source of the names and settings: Confluence "CFT: Guide for Devs" (Steps 1-10) and the CFT Admin API specs.
@@ -23,6 +29,7 @@ import json
 import re
 import struct
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 SCHEMA = 1
@@ -66,6 +73,8 @@ HTTPS_ALLOWED_EXT = "doc,docx,jpeg,jpg,pdf,png,xls,xlsx,dfx"    # guide Step 7, 
 HTTPS_MAX_SIZE = "1024MB"
 GOVTECH = "GovTech"
 SFTP_AUTH = "SSH Key AND Password"                              # guide Steps 3 and 4.1
+AGENCY_SSH = ("ssh-rsa",)                  # guide Step 4.1
+GOBIZ_SSH = ("ssh-ed25519", "ssh-rsa")     # molb-util generate-gobiz-ssh-key makes ed25519
 
 
 class Problems(Exception):
@@ -142,8 +151,11 @@ def _ssh_blob_type(b64: str):
         return None
 
 
-def normalize_ssh_key(raw: str):
-    """Return (one-line 'ssh-rsa <base64>', None) or (None, reason). Converts the SSH2 block format (guide Step 4.1)."""
+def normalize_ssh_key(raw: str, types: tuple = None):
+    """Return (one-line '<type> <base64>', None) or (None, reason). Converts the SSH2 block format (guide Step 4.1).
+
+    types: accepted key types; default AGENCY_SSH (guide 4.1: ssh-rsa). The GoBiz key (molb-util Step 2) is ed25519."""
+    types = types or AGENCY_SSH
     text = raw.strip().lstrip("'").strip()
     if not text:
         return None, "empty"
@@ -160,15 +172,16 @@ def normalize_ssh_key(raw: str):
                 continue
             body.append(line)
         b64 = "".join(body)
-        if _ssh_blob_type(b64) != "ssh-rsa":
-            return None, "SSH2 block does not hold a valid ssh-rsa key"
-        return f"ssh-rsa {b64}", None
+        kind = _ssh_blob_type(b64)
+        if kind not in types:
+            return None, f"SSH2 block does not hold a valid {' or '.join(types)} key"
+        return f"{kind} {b64}", None
     parts = text.split()
-    if len(parts) < 2 or parts[0] != "ssh-rsa":
-        return None, "must be one line in 'ssh-rsa AAAA...' form (CFT guide Step 4.1)"
-    if _ssh_blob_type(parts[1]) != "ssh-rsa":
-        return None, "ssh-rsa key data is not valid"
-    return f"ssh-rsa {parts[1]}", None
+    if len(parts) < 2 or parts[0] not in types:
+        return None, f"must be one line in '{types[0]} AAAA...' form" + (" (CFT guide Step 4.1)" if types == AGENCY_SSH else "")
+    if _ssh_blob_type(parts[1]) != parts[0]:
+        return None, f"{parts[0]} key data is not valid"
+    return f"{parts[0]} {parts[1]}", None
 
 
 def check_pgp_public_key(raw: str):
@@ -322,7 +335,7 @@ def build_request(csv_path: Path, env: str, team, env_label, gobiz_ssh_pub, resp
     gobiz_ssh = None
     if gobiz_ssh_pub:
         try:
-            gobiz_ssh, why = normalize_ssh_key(Path(gobiz_ssh_pub).read_text())
+            gobiz_ssh, why = normalize_ssh_key(Path(gobiz_ssh_pub).read_text(), GOBIZ_SSH)
         except OSError as e:
             why = f"cannot read file ({e.strerror})"
         if why:
@@ -564,6 +577,243 @@ def cmd_plan(a):
           f"-> {out / 'run-plan.md'}")
 
 
+# ---------------------------------------------------------------- record (IDs made by a person in the portal)
+
+ULID = re.compile(r"^[0-9A-HJKMNP-TV-Z]{26}$")
+KINDS = ("app", "workflow", "key", "webhook")
+
+
+def run_files(run: Path):
+    """request.json + run-plan.json (required) and ids.json (optional) of one run folder."""
+    req, plan = load_json(run / "request.json"), load_json(run / "run-plan.json")
+    if req.get("schema") != SCHEMA or plan.get("schema") != SCHEMA:
+        die(f"{run}: not a run folder from 'check' + 'plan' (schema {SCHEMA})")
+    ids = load_json(run / "ids.json") if (run / "ids.json").exists() else {"schema": SCHEMA, "env": req["env"], "items": {}}
+    return req, plan, ids
+
+
+def known_refs(plan) -> dict:
+    """'kind:name' -> kind, for every name the run can hold: plan steps and every slot they wait for."""
+    out = {f"{s['kind']}:{s['name']}": s["kind"] for s in plan["steps"]}
+    for s in plan["steps"]:
+        out.update({r: r.split(":", 1)[0] for r in s["needs"]})
+    for m in plan["manual"]:
+        out.update({r: r.split(":", 1)[0] for r in m.get("record", [])})
+    return out
+
+
+def cmd_record(a):
+    run = Path(a.run)
+    _, plan, ids = run_files(run)
+    if not ULID.match(a.id):
+        die(f"--id {a.id!r} is not a CFT ID (26 characters, 0-9 and A-Z without I, L, O, U)", 2)
+    refs = known_refs(plan)
+    matches = [r for r in refs if r.split(":", 1)[1] == a.name and (not a.kind or r.startswith(a.kind + ":"))]
+    if not matches and not a.kind:
+        die(f"'{a.name}' is not a name in this run's plan; give --kind ({'|'.join(KINDS)}) to record it anyway", 2)
+    if len(matches) > 1:
+        die(f"'{a.name}' matches {', '.join(matches)}; give --kind", 2)
+    own = matches[0] if matches else f"{a.kind}:{a.name}"
+    prev = ids["items"].get(own, {})
+    if prev.get("id") and prev["id"] != a.id:
+        die(f"{own} is already recorded with ID {prev['id']}; edit ids.json by hand only if that ID is wrong", 2)
+    ids["items"][own] = {**prev, "name": a.name, "kind": own.split(":", 1)[0], "id": a.id,
+                         "status": prev.get("status") if prev.get("id") else "recorded",
+                         "source": prev.get("source", "manual"), "at": prev.get("at") or now_utc()}
+    (run / "ids.json").write_text(json.dumps(ids, indent=2) + "\n")
+    print(f"OK: {own} = {a.id}")
+
+
+def now_utc() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# ---------------------------------------------------------------- config (ready-to-paste job settings, guide Step 9)
+
+JOBS = {"send": "molb-sftp-send-to-agency-job", "receive": "molb-sftp-receive-from-agency-job"}
+JOB_ENV = {"staging": ("application-staging.yml", "deploy_fargate/staging/staging/terragrunt.hcl"),
+           "prod": ("application-prod.yml", "deploy_fargate/production/production/terragrunt.hcl")}
+JOB_ROOT = "jobs/gradle/springboot"
+KMS_NOTE = "<KMS ciphertext: molb-util cft-onboarding `npm run generate-terragrunt-config`>"
+
+
+def job_vars(code: str) -> dict:
+    """Environment variable names the two jobs read today (application-<env>.yml, 2026-11)."""
+    return {"user": f"MOLB_INTERNET_CFT_{code}_USER_NAME", "password": f"MOLB_INTERNET_CFT_{code}_PASSWORD",
+            "private_key": f"MOLB_INTERNET_CFT_{code}_PRIVATE_KEY",
+            "send_pgp": f"MOLB_PGP_FILE_ENCRYPTION_{code}_PUBLIC_KEY_BASE64",
+            "receive_pgp": f"MOLB_SFTP_PGP_FILE_ENCRYPTION_{code}_RECEIVER_PRIVATE_KEY_BASE64"}
+
+
+def send_block(code: str, folder: str, encrypted: bool, v: dict) -> list:
+    folder_lines = ([f"          {folder}:", f"            encryption-key: ${{{v['send_pgp']}}}"] if encrypted
+                    else [f"          {folder}: {{}}  # no encryption"])
+    return [f"      {code}:", "        root:", "        upload-folders:", *folder_lines,
+            "        sftp-credentials:", f"          username: ${{{v['user']}}}",
+            f"          password: ${{{v['password']}}}", f"          privateKey: ${{{v['private_key']}}}"]
+
+
+def receive_block(code: str, folder: str, encrypted: bool, v: dict) -> list:
+    folder_lines = ([f"            {folder}:", f"              decryption-key: ${{{v['receive_pgp']}}}"] if encrypted
+                    else [f"            {folder}: {{}}  # no decryption"])
+    return [f"        {code}:", f"          agencyCode: {code}", "          download-folders:", *folder_lines,
+            "          sftp-credentials:", f"            username: ${{{v['user']}}}",
+            f"            password: ${{{v['password']}}}", f"            privateKey: ${{{v['private_key']}}}",
+            "            passphrase:"]
+
+
+def config_files(req, ids) -> tuple:
+    """Return ({file name: text}, [missing items]) for the directions in the request."""
+    code, env, n = req["agency"]["code"], req["env"], req["names"]
+    yml, hcl = JOB_ENV[env]
+    v = job_vars(code)
+    gobiz = ids["items"].get(f"app:{n['gobiz_app']}", {}).get("id")
+    missing = [] if gobiz else [f"app:{n['gobiz_app']} (its clientId is the SFTP username)"]
+    user_value = f'"{gobiz}"' if gobiz else '"<GoBiz application clientId: not recorded yet>"'
+    files, tg = {}, [f"# Terragrunt values for {code} on {env} (guide Step 9). Sensitive values: {KMS_NOTE}.", ""]
+    jobs = (("send", "gobiz_to_agency", "integration.cft.agency", send_block, "send_pgp"),
+            ("receive", "agency_to_gobiz", "integration.sftp.cft.agency", receive_block, "receive_pgp"))
+    for job, direction, parent, block, pgp in jobs:
+        d = req["directions"][direction]
+        if not d["enabled"]:
+            continue
+        folder = n[direction]
+        path = f"{JOB_ROOT}/{JOBS[job]}/src/main/resources/{yml}"
+        head = [f"# {path}", f"# Paste under `{parent}:`. If {code} is already there (another team), add only the "
+                f"folder line(s) under its {'upload' if job == 'send' else 'download'}-folders."]
+        if len(folder) > MAX_ID_LEN:
+            head.append(f"# WARNING: folder {folder} is {len(folder)} characters; CFT allows {MAX_ID_LEN}")
+        files[f"{job}-to-agency-job.application-{env}.yml.txt" if job == "send"
+              else f"{job}-from-agency-job.application-{env}.yml.txt"] = "\n".join(
+            head + block(code, folder, d["encrypted"], v)) + "\n"
+        sensitive = [v["password"], v["private_key"]] + ([v[pgp]] if d["encrypted"] else [])
+        tg += [f"## {JOB_ROOT}/{JOBS[job]}/{hcl}", "### environment_variables_sensitive",
+               *(f'{name} = "{KMS_NOTE}"' for name in sensitive), "### environment_variables_nonsensitive",
+               f"{v['user']} = {user_value}", ""]
+    tg += ["## Make the KMS values (never paste plain secrets here)",
+           "cd molb-util/cft-onboarding && npm run generate-terragrunt-config",
+           "# needs GOBIZ_SSH_USERNAME (= the clientId above) and GOBIZ_SSH_PASSWORD (from secrets.enc.json, see the run report)"]
+    files[f"terragrunt-{env}.txt"] = "\n".join(tg) + "\n"
+    return files, missing
+
+
+def cmd_config(a):
+    req, _, ids = run_files(Path(a.run))
+    files, missing = config_files(req, ids)
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    for name, text in files.items():
+        (out / name).write_text(text)
+    print(f"OK: {len(files)} file(s) -> {out}: {', '.join(files)}")
+    for m in missing:
+        print(f"missing: {m}; placeholder written, re-run config after `record`")
+
+
+# ---------------------------------------------------------------- report
+
+def read_calls(run: Path) -> list:
+    p = run / "calls.jsonl"
+    if not p.exists():
+        return []
+    rows = []
+    for line in p.read_text().splitlines():
+        try:
+            rows.append(json.loads(line))
+        except ValueError:
+            continue
+    return rows
+
+
+def step_state(step, item) -> str:
+    if item.get("id"):
+        return "✅ created" if item.get("source") != "manual" else "✅ recorded"
+    if item.get("status") in (None, "") and step.get("blocked"):
+        return "⛔ blocked: " + step["blocked"]
+    return {None: "not run", "unknown": "⚠️ unknown outcome", "exists_in_cft": "⚠️ exists in CFT",
+            "error": "❌ not sent"}.get(item.get("status"), f"❌ {item.get('status')}")
+
+
+def report_markdown(run: Path, req, plan, ids, calls, config_dir) -> str:
+    n, items = req["names"], ids["items"]
+    dirs = req["directions"]
+    direction_text = ", ".join(
+        f"{label} ({'encrypted' if dirs[k]['encrypted'] else 'not encrypted'})"
+        for k, label in (("gobiz_to_agency", "GoBiz to agency"), ("agency_to_gobiz", "agency to GoBiz")) if dirs[k]["enabled"])
+    lines = [f"# CFT onboarding run: {req['agency']['name']} ({req['agency']['code']}) on {req['env']}", "",
+             "## Request", "", "| Item | Value |", "|---|---|",
+             f"| Form response | `{req['source']['response_id']}` ({req['source']['timestamp']}) |",
+             f"| Protocol, zone | {req['protocol']}, {req['zone']} ({req['zone_label']}) |",
+             f"| Team | {req['team'] or '—'} |", f"| Directions | {direction_text} |",
+             f"| Agency webhook | {'yes' if req['webhook']['wanted'] else 'no'} |",
+             f"| IP allow-list | {len(req['ip_allow_list']['entries'])} entr(ies)"
+             + (" — needed" if req["ip_allow_list"]["needed"] else "") + " |", "",
+             "## CFT calls", "", "| # | Create | Name | Result | CFT code | ID |", "|---|---|---|---|---|---|"]
+    for s in plan["steps"]:
+        it = items.get(f"{s['kind']}:{s['name']}", {})
+        lines.append(f"| {s['id']} | {s['kind']} | `{s['name']}` | {step_state(s, it)} | {it.get('code') or '—'} "
+                     f"| {it.get('id') or '—'} |")
+    lines += ["", f"Calls made by this run: {len(calls)} ("
+              + ", ".join(f"{c['op']} {c['target']} → {c['status']}".replace("  ", " ") for c in calls) + ")."
+              if calls else "Calls made by this run: none.", "", "## Steps for a person", ""]
+    for i, m in enumerate(plan["manual"], 1):
+        recs = m.get("record", [])
+        left = [r for r in recs if not items.get(r, {}).get("id")]
+        mark = "✅" if recs and not left else "⬜"
+        vals = "; ".join(f"`{v}`" for v in m["values"])
+        lines.append(f"{i}. {mark} **{m['guide']}** — {m['what']}" + (f": {vals}" if vals else ""))
+        for r in left:
+            lines.append(f"   - record: `cft_onboard.py record {run} --name \"{r.split(':', 1)[1]}\" --id <ID>`")
+    enc_path = run / "secrets.enc.json"
+    lines += ["", "## Secrets", ""]
+    if enc_path.exists():
+        enc = json.loads(enc_path.read_text())
+        for own, rec in enc.items():
+            lines.append(f"- `{own}`: {', '.join(rec['fields'])} — RSA-OAEP ciphertext in `secrets.enc.json`, "
+                         f"key `{rec['key']}` (this machine only)")
+        lines += ["", "Decrypt into a variable, never onto the screen, for example:", "", "```sh",
+                  "GOBIZ_SSH_PASSWORD=\"$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]]"
+                  "[\"fields\"][sys.argv[3]])' " + str(enc_path) + " 'app:" + n["gobiz_app"] + "' sftpClientPassword"
+                  " | base64 -d | openssl pkeyutl -decrypt -inkey ~/.cft-onboarding/" + run.name
+                  + "/key.pem -pkeyopt rsa_padding_mode:oaep)\"", "```"]
+    else:
+        lines.append("- none received (no create returned a one-time secret)")
+    if req["webhook"]["wanted"]:
+        lines.append(f"- Agency webhook password: {WEBHOOK_PASSWORD_NOTE}.")
+    lines += ["", "## Job settings", ""]
+    written = sorted(p.name for p in config_dir.glob("*.txt")) if config_dir and config_dir.exists() else []
+    lines += ([f"- `{config_dir.name}/{w}`" for w in written] if written
+              else [f"- not written yet: `cft_onboard.py config {run} --out {run / 'job-config'}`"])
+    lines += ["", "## Next actions", ""]
+    nxt = []
+    for s in plan["steps"]:
+        it = items.get(f"{s['kind']}:{s['name']}", {})
+        if it.get("id"):
+            continue
+        if it.get("status") == "unknown":
+            nxt.append(f"Check the portal for `{s['name']}` (last create had an unknown outcome), then record its ID")
+        elif it.get("status") == "exists_in_cft":
+            nxt.append(f"Look up `{s['name']}` in the portal and record its ID")
+        elif it.get("status") == 429:
+            nxt.append(f"`{s['name']}`: CFT quota or rate limit ({it.get('code')}); ask the CFT team, then create again")
+        elif s.get("blocked"):
+            nxt.append(f"`{s['name']}`: {s['blocked']}")
+        else:
+            waits = [r for r in s["needs"] if not items.get(r, {}).get("id")]
+            nxt.append(f"`{s['name']}`: record {', '.join(f'`{w}`' for w in waits)} first" if waits
+                       else f"Create `{s['name']}` (needs the developer's yes)")
+    lines += [f"{i}. {t}" for i, t in enumerate(nxt, 1)] or ["1. All CFT calls done; finish the steps for a person"]
+    return "\n".join(lines) + "\n"
+
+
+def cmd_report(a):
+    run = Path(a.run)
+    req, plan, ids = run_files(run)
+    out = Path(a.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(report_markdown(run, req, plan, ids, read_calls(run), Path(a.config) if a.config else run / "job-config"))
+    print(f"OK: report -> {out}")
+
+
 # ---------------------------------------------------------------- cli
 
 def main(argv=None):
@@ -585,6 +835,24 @@ def main(argv=None):
     p.add_argument("request")
     p.add_argument("--out", required=True)
     p.set_defaults(fn=cmd_plan)
+
+    p = sub.add_parser("record", help="record an ID made in the portal -> ids.json")
+    p.add_argument("run")
+    p.add_argument("--name", required=True)
+    p.add_argument("--id", required=True)
+    p.add_argument("--kind", choices=KINDS)
+    p.set_defaults(fn=cmd_record)
+
+    p = sub.add_parser("config", help="ready-to-paste job settings")
+    p.add_argument("run")
+    p.add_argument("--out", required=True)
+    p.set_defaults(fn=cmd_config)
+
+    p = sub.add_parser("report", help="run report (Markdown)")
+    p.add_argument("run")
+    p.add_argument("--out", required=True)
+    p.add_argument("--config", help="folder written by config (default: <run>/job-config)")
+    p.set_defaults(fn=cmd_report)
 
     a = ap.parse_args(argv)
     a.fn(a)

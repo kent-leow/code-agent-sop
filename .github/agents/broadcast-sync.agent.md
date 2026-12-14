@@ -31,7 +31,7 @@ argument-hint: "[--dry-run] to preview changes without writing"
 
 `tests/test_sync.py` parses these two lines — keep the format.
 
-**Integration Agents**: `cft-onboarding`, `env-chope`, `fix-vulnerabilities`, `git-fix-review`, `git-review`, `investigate-apex`, `production-sanity-check`, `testing-task`, `understand-anything`
+**Integration Agents**: `cft-auto-onboarding`, `cft-onboarding`, `env-chope`, `fix-vulnerabilities`, `git-fix-review`, `git-review`, `investigate-apex`, `production-sanity-check`, `testing-task`, `understand-anything`
 **Integration Skills**: `apex-onboarding`, `aws-access`, `cft-admin-api`, `cft-agency-onboarding`, `change-timeline`, `env-chope`, `fix-vulnerabilities`, `git-apis`, `git-workflow`, `integration-health`, `investigate-apex`, `opensearch-logs`, `postgres-query`, `production-sanity-check`, `qa-evidence-comment`, `qa-evidence-testing`
 
 ---
