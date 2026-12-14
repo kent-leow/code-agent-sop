@@ -47,6 +47,7 @@ description: "Shared .docs/ work-folder resolver + naming convention: one folder
 ├── presentation.md, presentation-assets/  # presentation-deck (offered after spike-plan)
 ├── critique.md                            # deep-think CRITIQUE_LOOP (spike-plan, presentation-deck): reviewer questions, findings, steelman, pre-mortem
 ├── confluence/page.md, page.json          # presentation-deck Phase 6 (Confluence spike page + its id/URL)
+├── confluence/figures/                    # its diagrams rendered to PNG + manifest.json (uploaded as attachments)
 ├── blueprint.md                           # generate-task (greenfield)
 ├── jira.json                              # Jira story + sub-task keys
 ├── task-NNN.md                            # generate-task / execute-task

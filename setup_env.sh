@@ -59,6 +59,13 @@ add_group apex "APEX logs" "Used by investigate-apex."
 add_var apex APEX_LOG_TOKEN_STAGING secret 1 "" "APEX Elastic API key — staging" "Read access to apigw-traffic-summary*"
 add_var apex APEX_LOG_TOKEN_PROD secret 1 "" "APEX Elastic API key — production" "Read access to apigw-traffic-summary*"
 
+add_group cft "CFT Admin API (staging)" "GoBiz STG app for the CFT Admin API (TechPass login). Values: password-protected GoBiz STG CFT Admin API Guide PDF."
+add_var cft CFT_STG_TENANT_ID text 1 "" "Directory (tenant) ID" "Guide PDF → GoBiz STG App Credentials → Directory (Tenant) ID"
+add_var cft CFT_STG_CLIENT_ID text 1 "" "Client ID (GoBiz STG app)" "Guide PDF → GoBiz STG App Credentials → Client ID"
+add_var cft CFT_STG_CLIENT_SECRET secret 1 "" "Client secret" "Guide PDF → Client Secret (valid 1 year; rotate per the guide)"
+add_var cft CFT_STG_WORKFLOW_ID text 0 "" "Test workflow ID (read-only test)" "Staging workflow ULID (26 chars) from the CFT portal; used only for GET /admin/workflows/{id}"
+add_var cft CFT_STG_APPLICATION_ID text 0 "" "Test application ID (read-only test)" "Staging application ULID (26 chars) from the CFT portal; used only for GET /admin/applications/{id}"
+
 add_group slack "Slack" "Optional."
 add_var slack SLACK_TOKEN secret 1 "" "Slack token" "Used by the monorepo slack-search skill"
 

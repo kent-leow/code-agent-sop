@@ -177,6 +177,7 @@ One folder per ticket (`docs-folder` skill):
     ├── plan.md · spike.md · spike-report.md · presentation.md
     ├── critique.md                      # Reviewer questions, findings, steelman, pre-mortem
     ├── confluence/page.md · page.json   # Optional Confluence spike page
+    ├── confluence/figures/              # Its diagrams as PNG + manifest.json (uploaded as attachments)
     ├── blueprint.md                     # Greenfield only
     ├── jira.json                        # Story + sub-task keys
     ├── task-NNN.md                      # Vertical slices
@@ -242,8 +243,8 @@ In both variants.
 | `docs-folder` | Work-folder resolver + naming convention (+ validator script) |
 | `deep-think` | Multi-lens self-interrogation to surface gaps before finalising; `critique.md` senior-reviewer critique loop for spikes and decks (reviewer panel, loophole sweep, steelman, pre-mortem) + `check_numbers.py` number audit |
 | `app-blueprint` | Greenfield blueprint + phased build order |
-| `presentation-deck` | Deck structure, first-principles method, `visuals.md` catalogue of 25 render-tested diagram/chart types with an accessible palette; `confluence.md` spike-page blueprint (placement, keep versus cut, Confluence-native visuals) |
-| `jira-ticket` | Jira read/search/create/update + Confluence search; convert, render-check and publish a Confluence page |
+| `presentation-deck` | Deck structure, first-principles method, `visuals.md` catalogue of 25 render-tested diagram/chart types with an accessible palette; `confluence.md` spike-page blueprint (placement, keep versus cut, diagrams as rendered images, native charts) |
+| `jira-ticket` | Jira read/search/create/update + Confluence search; convert, render-check and publish a Confluence page, with Mermaid diagrams rendered locally to PNG and uploaded as attachments |
 | `figma-design-context` | Figma REST design context (layout, tokens, components, flow) |
 
 ### 5.2 Integration skills
@@ -443,7 +444,8 @@ python3 -m unittest discover -s tests -t .
 | `test_setup_env.py` | `setup_env.sh` quoting, in-place + compound-line safety, backup + 600, validation, no secret output, Postgres catalog, pty-driven menu |
 | `test_docs_validator.py` | `.docs/` naming: Jira key, investigation topics, fix logs |
 | `test_check_numbers.py` | deep-think number audit: weighted totals, weights sum to 100, effort sums with ranges, chart values match totals |
-| `test_confluence_render.py` | Confluence page converter: panels, lozenges, coloured cells, charts, task lists; refuses Mermaid/PlantUML, raw HTML, relative links |
+| `test_confluence_render.py` | Confluence page converter: panels, lozenges, coloured cells, charts, task lists, Mermaid as image attachments (caption alt text, width, stale or missing render refused); refuses PlantUML, raw HTML, relative links |
+| `test_render_diagrams.py` | Diagram renderer with a stub `mmdc`: every block rendered, manifest sizes, unchanged skipped, failures reported, output accepted by the converter |
 
 Offline — no network or real credentials. Run after editing agents/skills and after broadcast-sync.
 

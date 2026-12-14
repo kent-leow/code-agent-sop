@@ -42,6 +42,11 @@ A spike is a time-boxed research activity to reduce technical uncertainty. Produ
   - DO: search official docs (workspace live-docs when available) for limitations, compatibility, CVEs at the pinned version
   - DO: evaluate alternatives if lower-risk options exist
 - IF: well-understood in codebase → skip
+- LOOP: each outside system a solution would call (API, portal, platform) → **capability inventory**
+  - DO: list the operations it really offers, as documented (doc name + date) or verified by a read-only call (date + result). Never assume an operation exists because a role name, a scope or a similar endpoint hints at it
+  - DO: check every lifecycle need against the list: create · read one · list or search existing · change · delete · related setup (keys, webhooks, access, rotation). Missing, announced only, or with no spec → **limit**
+  - DO: prefer verifying a doubtful operation with one read-only call (aws-access / the system's own read endpoint, within its rate limit); writes need the user's yes
+  - DO: record the result in `Capabilities and Limitations` — for example: "CFT Admin API: 5 operations (health, create application, create workflow, read application by ID, read workflow by ID). No list, change or delete, and nothing for keys or webhooks. So looking up existing setups, changes, removals, keys and webhooks stay manual in every option"
 
 ## Phase 4 — Solution Options & Weighted Scoring
 
@@ -58,7 +63,7 @@ Every spike compares **≥ 2 real solutions** plus the baseline "Today / do noth
 - DO: optional building blocks usable by several options (e.g. a new intake form) → mark `Add-on`, describe once, show in the matrix with `+Cn` in every option that can take it
 - DO: build the **Substitution Matrix**: rows = stages, columns = options, cells = the component ID filling that slot (`—` = stage not needed). An option = the skeleton with its components substituted in; differences between options must be visible as differing cells only
 - DO: per option, write only what is unique to it: flow (V5 flowchart, nodes labelled with component IDs), extra prerequisites (tools, access, skills, migrations), SP, blockers, pros/cons
-- DO: state every capability limit found (an API that can create but not change or delete, a quota, a network rule, a policy) **with its consequence for each option**: which requests stay manual, what share of measured demand that is, and until when
+- DO: state every capability limit found (an API that can create but not change or delete, a quota, a network rule, a policy) **with its consequence for each option**: which requests stay manual, what share of measured demand that is, and until when. Use the Phase 3 inventory; a limit shows up in the scoring too (Change support, Dependency risk)
 - DO: estimate every option on **one stated basis** (for example agent-assisted: skills and scripts around existing tools; or hand-built code) and mark each line item `exists` (named, with its location) or `new`. Walk the hidden-work list for each option: tests, security review, access requests, infrastructure change, runbook, rollout per environment, migration, coordination with other teams, credential rotation, monitoring. Uncertain items get a range, never false precision
 - DO: per option, add each triggered to-be visual (change key: green ADD · amber UPDATE · red REMOVE · white NO CHANGE) — only for what differs from the skeleton/other options: V6 Sequence (≥ 3 systems talk) · V7 Activity (≥ 2 roles, hand-offs, parallel steps) · V8 State machine (statuses added/changed) · V2 Container / V3 Microservices (apps, services, events) · V4 Cloud / V14 Deployment (infra, rollout) · V9 Class (new abstractions) · V10 ERD (schema change) · V11 Data flow (sensitive data or secrets cross a boundary) · V13 CI/CD · V12 Git branching (release/branch strategy)
 
@@ -113,6 +118,7 @@ Every spike compares **≥ 2 real solutions** plus the baseline "Today / do noth
   - Lead with decisions + confidence
   - Visuals for a non-tech reader (visuals.md, plain labels, no component IDs): V5 user journey + V2 C4 Context system overview (fallback V1); reuse the strongest evidence chart(s) from `Findings`
   - Use ADD/UPDATED/NO CHANGE/REMOVED labels; to-be overview uses the change key
+  - What the Tools Cannot Do Yet: every ❌ / ⏳ need from `Capabilities and Limitations`, with what stays manual in each option, in plain words
   - Effort Estimate in feature-flow **Story Points** + V18 Bar of SP per option; V22 Gantt / V23 Burndown (projection) only when an artefact gives dates/sprints
   - Options at a glance: Substitution Matrix (component names, not IDs-only) + weighted score table + V18 Bar of weighted totals + V20 effort vs value scatter + recommendation and switch triggers
   - Risks: V20 risk matrix when ≥ 3 risks
@@ -147,6 +153,9 @@ Every spike compares **≥ 2 real solutions** plus the baseline "Today / do noth
 ## Existing Codebase Context
 <V1 / V2 Context as-is (always) + triggered V2 Container · V3 · V4 · V8 · V10 · V12 · V13 · V14 · V15>
 | Area | Finding | Impact |
+## Capabilities and Limitations
+| System | Need (create / read / list / change / delete / keys / webhooks / …) | Available (✅ / ❌ / ⏳ announced) | Source or verified (doc + date / call + result) | Consequence per option |
+<one row per lifecycle need per outside system; every ❌ / ⏳ row names what stays manual in each option and until when>
 ## Risks & Unknowns
 | Risk | Likelihood | Impact | Mitigation |
 <V20 risk matrix — when ≥ 3 risks>
@@ -209,6 +218,9 @@ Every spike compares **≥ 2 real solutions** plus the baseline "Today / do noth
 <V2 C4Context (fallback V1 flowchart LR) — to-be, change key>
 ## What We Found
 <strongest evidence chart(s) from spike Findings, plain-language caption>
+## What the Tools Cannot Do Yet
+| Need | Possible today | What it means for each option |
+<plain words from Capabilities and Limitations; ✅ / ❌ / ⏳; no endpoint paths>
 ## What's Changing
 | Type | What |
 ## Options at a Glance
@@ -237,7 +249,9 @@ Every spike compares **≥ 2 real solutions** plus the baseline "Today / do noth
 - Do NOT set or change weights after scoring; a weight change after scoring requires re-running the sensitivity check and stating why
 - Do NOT duplicate a step across options — describe it once as a Shared Component and reference it by ID
 - Do NOT draw a visual without evidence: every node, link and data point traces to code, an artefact, a measurement or a cited source; projections are labelled `(projection)`; no hostnames, IPs, account IDs or personal data in labels
+- Do NOT assume an outside system can do something because a role, scope or similar endpoint hints at it: every lifecycle need is in `Capabilities and Limitations` as documented, verified, or a limit with its consequence per option
 - Follow visuals.md for every visual: its type's init line, palette classes, `Figure N` caption with source, numbers alongside every chart
+- Do NOT write a flow (journey, process, hand-offs, messages) as table rows, one step per row: it is a Mermaid diagram. Render every block with jira-ticket `render_diagrams.py <file>.md --out <DOCS_DIR>/presentation-assets/figures` (local, open-source Mermaid; unsandboxed) and open each PNG. Never use an online renderer for internal content. When the user asks, add `![<caption>](./presentation-assets/figures/<name>.png)` under the caption. Rendering impossible → STOP and say what is missing
 - All web research must cite source
 - Time-box: derive from plan complexity, cap 5 days
 - Do NOT finish `spike.md` or `spike-report.md` with an open Critical or Major critique finding, a failing `check_numbers.py`, or numbers that differ between the two

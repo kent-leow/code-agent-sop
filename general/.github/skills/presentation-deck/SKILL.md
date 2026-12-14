@@ -1,6 +1,6 @@
 ---
 name: presentation-deck
-description: "Turn work artefacts (plan.md, spike.md, spike-report.md, investigation reports) into a short, public, decision-focused presentation.md for tech AND non-tech audiences: Background, the Solutions (each a major point with its variants and add-ons as sub-points, flowchart, pros and cons, effort), an objective multi-perspective Comparison with adjustable weights and priority scenarios, then the Recommendation, Risks, Decisions Needed and References. Plain words only, no internal codes or abbreviations. Numbered sections with a clickable contents menu and a few evidence-grounded visuals picked from a 25-type catalogue (visuals.md: architecture, C4, cloud, sequence, state, ERD, data flow, CI/CD, Gantt, burndown, line/bar/pie/scatter/heatmap, Sankey, flame graph). Use when asked to present, share, make a deck/slides, prepare a discussion doc, walk the team through a spike/plan, brief PM/devs/stakeholders, or after a spike to present results. Before it is final, Phase 5 red-teams the deck with the deep-think critique loop (senior-reviewer panel on architecture, security, effort and comparison fairness, number audit script, steelman of the runner-up, pre-mortem, regression check against the last version) until no Critical or Major finding is left, and adds the hardest expected questions with short answers. Optional Phase 6 turns the deck into a front-end-only Confluence spike page (confluence.md: native panels, status lozenges, coloured-table heatmaps, charts, process tables in place of diagrams; placed under the team's Spikes page) and publishes it after approval. Also use when asked to publish a spike, post to Confluence, or make a Confluence spike page."
+description: "Turn work artefacts (plan.md, spike.md, spike-report.md, investigation reports) into a short, public, decision-focused presentation.md for tech AND non-tech audiences: Background, the Solutions (each a major point with its variants and add-ons as sub-points, flowchart, pros and cons, effort), an objective multi-perspective Comparison with adjustable weights and priority scenarios, then the Recommendation, Risks, Decisions Needed and References. Plain words only, no internal codes or abbreviations. Numbered sections with a clickable contents menu and a few evidence-grounded visuals picked from a 25-type catalogue (visuals.md: architecture, C4, cloud, sequence, state, ERD, data flow, CI/CD, Gantt, burndown, line/bar/pie/scatter/heatmap, Sankey, flame graph). Use when asked to present, share, make a deck/slides, prepare a discussion doc, walk the team through a spike/plan, brief PM/devs/stakeholders, or after a spike to present results. Before it is final, Phase 5 red-teams the deck with the deep-think critique loop (senior-reviewer panel on architecture, security, effort and comparison fairness, number audit script, steelman of the runner-up, pre-mortem, regression check against the last version) until no Critical or Major finding is left, and adds the hardest expected questions with short answers. Optional Phase 6 turns the deck into a front-end-only Confluence spike page (confluence.md: native panels, status lozenges, coloured-table heatmaps and charts; the deck's diagrams rendered locally from their Mermaid source to PNG images and uploaded as page attachments; placed under the team's Spikes page) and publishes it after approval. Also use when asked to publish a spike, post to Confluence, or make a Confluence spike page."
 metadata:
   category: communication
   tier: standard
@@ -60,7 +60,8 @@ Run before writing; only its outcome appears (section 1.3 and section 2.5):
 - DO: classify everything else as a **variant** (pick one, sits under one solution) or an **add-on** (optional, layers on top of one or more solutions). Variants and add-ons never count toward the 2-3 limit and are written as sub-points of their solution
 - DO: order solutions neutrally — smallest change first — never by score or preference
 - DO: per solution and variant gather from artefacts: end-to-end flow, what changes, story points (feature-flow scale; not from an artefact → "Estimate for discussion"), blockers, pros, cons
-- DO: every capability limit in the sources (an API that can create but not change or delete, a quota, a network rule, a policy) appears **with its consequence for every solution** (which requests stay manual, what share of demand that is, until when) — in 1.2 or 1.3, and in the comparison cells it affects. Never only in passing or only in the appendix
+- DO: every capability limit in the sources (an API that can create but not change or delete, a quota, a network rule, a policy) appears **with its consequence for every solution** (which requests stay manual, what share of demand that is, until when) — in 1.4, and in the comparison cells it affects. Never only in passing or only in the appendix
+- DO: build 1.4 from `spike.md` "Capabilities and Limitations" (no spike → from the outside system's own documentation, read this session). Check every lifecycle need against what the system really offers: create, read one, list or search, change, delete, and related setup (keys, webhooks, access). A need with no documented or verified operation is a limit. An operation that is only announced, or that a role name hints at, is ⏳ or ❌, never ✅. For example: "The CFT Admin API has 5 operations (health, create application, create workflow, read one application, read one workflow), so listing, changing or deleting a setup, keys and webhooks stay manual in every solution"
 - DO: story points on **one stated basis** for every solution (for example agent-assisted or hand-built), each line item new or reusing a named existing thing; the basis is written once under the 2.1 table. A deck estimate that differs from `spike.md` / `spike-report.md` → list the conflict in EMIT
 
 ## Phase 3: Compare objectively (before choosing)
@@ -122,6 +123,8 @@ One flowchart of today's journey (+ one system picture only if the problem lives
 Situation → Complication → Question in 3 short lines. Up to 3 headline numbers (big-number table) and at most one chart, only if it makes the problem obvious
 ### 1.3 What any solution must do
 3-5 rows: | Any solution must | Because | — plain words. One line for scope: "Not part of this decision: …"
+### 1.4 What the tools cannot do yet
+One line: the limit that shapes every solution. Then | Need | Possible today | What it means for each solution | — one row per lifecycle need (create, read, list, change, delete, keys, webhooks, access…); ✅ yes · ❌ no · ⏳ announced, no date; plain words, no endpoint paths (those go in Appendix B)
 
 [↑ Back to contents](#contents)
 
@@ -202,6 +205,7 @@ Only if engineers need something to verify the decision (limits, endpoints, fiel
 - **Icons** carry meaning, one per cell max: ✅ ❌ ⛔ 🔗 👤 ⚙️ 🗄️ 🌐 ⏳ and the 🟥🟧🟨🟩 score scale. ⭐ appears only in section 4 and the Decisions table
 - **Callouts**: `> 💡 **In short:**` · `> ⭐ **Recommended:**` (section 4 only) · `> ⚠️ **Watch out:**` (max one per section)
 - **Tone**: neutral and factual everywhere; even the recommendation states evidence, never persuasion
+- **Flows are pictures**: a journey, process, hand-off chain or message sequence is always a Mermaid diagram, never table rows (`| # | Who | Does | Then |`, `| Step | What happens |`). Tables hold numbers, comparisons, decisions, risks and limits
 
 ### Visuals
 [visuals.md](./visuals.md) is the single source for palette, init lines and render-tested templates; use its selection guide to pick the **one visual that answers each question**. Budget for this document (everything else stays in `spike.md`):
@@ -219,6 +223,8 @@ Only if engineers need something to verify the decision (limits, endpoints, fiel
 - Plain labels in every visual — no codes (see No abbreviations); visual codes from visuals.md are for authoring, never written into the file
 - Caption: `*Figure N. What it shows.*` — add "Details in [spike.md](./spike.md)" when it comes from there; no finding codes
 - Comparison visuals use one colour for every solution; no highlight before section 4
+- **Render and look**: render every block with jira-ticket `render_diagrams.py presentation.md --out <DOCS_DIR>/presentation-assets/figures`. It uses Mermaid (open source), run locally in a headless browser, unsandboxed; each PNG is the diagram's screenshot. Open every PNG and fix the source until labels are whole. Never use online renderers or share links (mermaid.ink, kroki.io, mermaid.live): they send the diagram text to an outside server. Can't render (no Node.js 22.13 or later, no Chrome, Chromium or Edge) → STOP and say what is missing; never swap a diagram for a table
+- **Screenshots in the Markdown, on request**: when the user asks, add `![<caption text>](./presentation-assets/figures/<name>.png)` on its own line under each caption, and show the PNGs. The Mermaid block stays as the source; re-render after every change to it
 
 ## Phase 5: Challenge and self-check (all must pass before EMIT)
 
@@ -236,7 +242,8 @@ Only if engineers need something to verify the decision (limits, endpoints, fiel
 |---|---|
 | Challenged | CRITIQUE_LOOP exited `PASS`: no open Critical or Major; `critique.md` written; questions table present in section 5 |
 | Numbers | `python3 .github/skills/deep-think/scripts/check_numbers.py presentation.md` passes; summary lines match their sections |
-| Consequences | Every capability limit states its consequence for every solution |
+| Consequences | 1.4 exists; every lifecycle need is a row; every capability limit states its consequence for every solution; nothing marked ✅ without a documented or verified operation |
+| Flows are pictures | No table lists the steps of a flow (grep in confluence.md Self-check finds nothing); every PNG in `presentation-assets/figures/` rendered and opened |
 | Order | Sections 1-7 + Appendix in order; recommendation appears nowhere before section 4 (title, description, map colours, table order, ⭐) |
 | Solutions | 2-3 solutions, each with flow, pros and cons, effort total; variants and add-ons are sub-sections of their solution |
 | Comparison | ≥ 14 aspects across ≥ 6 perspectives; yardstick per aspect; weights sum to 100; "Keep today's way" column; must-pass row; scenarios table present; no adjectives or ⭐ in 3.1 |
@@ -255,11 +262,12 @@ EMIT: path · line count · solutions (+ variants and add-ons) with story-point 
 ## Phase 6: Confluence page (optional)
 Only when the user asks for it ("publish", "post to Confluence", "spike page") or says yes to the offer in EMIT. Follow [confluence.md](./confluence.md) end to end:
 - DO: pick the mode (pre-read before the decision, record after it) and build `<DOCS_DIR>/confluence/page.md` from `presentation.md` (+ `spike-report.md`, decisions the user recorded). **Front end only**: keep the story, cut evidence and engineering detail (its Keep versus cut table)
-- DO: translate every deck visual to its Confluence-native form (its Visuals table): process, lane, card, message, transition, layer or Gantt tables, native charts, coloured-table heatmap, 2 × 2 table. Never drop a figure; never leave a Mermaid block
+- DO: carry every deck visual over (its Visuals table): diagrams as ```` ```mermaid ```` blocks copied from the deck with their captions, charts as native charts, the comparison as a coloured table. Never drop a figure
+- DO: render the diagrams (jira-ticket `render_diagrams.py page.md --out <DOCS_DIR>/confluence/figures`, unsandboxed: it starts a local headless browser) → open every PNG and fix the Mermaid source until labels are whole and readable
 - DO: find the parent page by its placement steps (existing page → team `Spikes [<Team>]` page → topic page) and the title `<KEY> - [SPIKE] <decision in plain words>`
-- DO: convert and render-check (jira-ticket `md_to_confluence.py`, `publish-page.sh --check`) → fix until both pass, then run its Self-check
+- DO: convert and render-check (jira-ticket `md_to_confluence.py --figures`, `publish-page.sh --figures … --check`) → fix until both pass, then run its Self-check
 - CALL: CRITIQUE_LOOP(ARTIFACT=confluence/page.md, KIND=page, SOURCES=presentation.md + critique.md, PREVIOUS=the published version when updating) → weight the newcomer and requester personas (the page is read cold, without the presenter); every number, name and decision matches the deck; nothing cut that a leader needs; the questions table is in section 6 → append to `critique.md`
-- DO: show the user mode, full page path, title, outline and figures → publish only on yes → record `confluence/page.json`; re-runs update the same page
+- DO: show the user mode, full page path, title, outline and figures → publish only on yes (`publish-page.sh --figures …` uploads each PNG as an attachment and checks the saved page shows them all) → record `confluence/page.json`; re-runs update the same page
 
 ## Constraints
 - Documents only; no Jira/Confluence/Slack writes unless asked. The Phase 6 publish is the one exception, and it needs the user's yes for that publish

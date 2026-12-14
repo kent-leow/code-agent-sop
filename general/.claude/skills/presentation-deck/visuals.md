@@ -36,7 +36,8 @@ The `V#` codes are authoring shorthand: write them in spike Visual Index tables 
 | Public-safe | Logical names only ("Licence API", "Prod account"). No hostnames, IPs, account IDs, ARNs, bucket names, emails, personal names, tokens |
 | No front matter | Never YAML `---` config inside a Mermaid block (it breaks the deck's single `---` rule and older renderers) — use the `%%{init: …}%%` line |
 | Beta keywords | Write `xychart-beta`, `sankey-beta`, `architecture-beta`; older GitLab/GitHub renderers don't know the unprefixed names |
-| Render check | If Mermaid CLI is available (`npx -y @mermaid-js/mermaid-cli -i in.mmd -o out.svg`) render each new block once; a block that fails is fixed or replaced by its fallback |
+| Render check | Render every block with jira-ticket `render_diagrams.py <file>.md --out <figures dir>` (pinned Mermaid CLI, local headless browser, unsandboxed) and open each PNG. A block that fails is fixed, or replaced by its fallback diagram. A flow never falls back to a table. Rendering impossible → STOP and tell the user what is missing |
+| Flows are pictures | A journey, process, hand-off or message sequence is a diagram, never one table row per step |
 | Images | Reuse images already in `DOCS_DIR` (`figma/`, investigation screenshots) by relative path. New images (exported flame graphs, profiler screenshots, dashboards) go in `<DOCS_DIR>/presentation-assets/`. Meaningful alt text + caption; mask personal data, tokens, hostnames. Never hotlink external images or invent screenshots/mock-ups |
 
 **Render support** — Mermaid features differ by viewer version:
@@ -687,5 +688,5 @@ Run before finishing `spike.md`, `spike-report.md` or `presentation.md`:
 | Caption | Every visual has `*Figure N. … Source: …*`; figure numbers are sequential |
 | Palette | Every flowchart/state node has a palette class; init line present; key line under multi-colour visuals |
 | Data tables | Every V17–V25 visual has its numbers in a table or caption |
-| Render | Mermaid CLI render passes where available; beta types have a fallback (data table / flowchart) |
+| Render | `render_diagrams.py` renders every block and each PNG was opened; beta types have a fallback (a data table for charts, a flowchart for diagrams) |
 | Public-safe | No hostnames, IPs, account IDs, ARNs, personal data in any label, caption or image |

@@ -190,6 +190,18 @@ class Status(Base):
         self.assertNotIn(SECRET, out)
         self.assertIn("JIRA_TOKEN", out)
 
+    def test_cft_set_hides_secret_and_ids_are_optional(self):
+        self.set("CFT_STG_TENANT_ID", "tenant")
+        self.set("CFT_STG_CLIENT_ID", "client")
+        r = self.set("CFT_STG_CLIENT_SECRET", f"{SECRET}~.x")
+        self.assertNotIn(SECRET, r.stdout + r.stderr)
+        self.assertEqual(sh_value(self.path, "CFT_STG_CLIENT_SECRET"), f"{SECRET}~.x")
+        out = self.status()
+        self.assertNotIn(SECRET, out)
+        self.assertRegex(out, r"CFT Admin API \(staging\)\s+3/3")  # test IDs optional: required set is complete
+        self.assertIn("CFT_STG_WORKFLOW_ID (optional)", out)
+        self.assertIn("CFT_STG_APPLICATION_ID (optional)", out)
+
     def test_interactive_refuses_without_tty(self):
         r = subprocess.run([BASH, str(SCRIPT), "--file", str(self.path)], stdin=subprocess.DEVNULL,
                            capture_output=True, text=True)
