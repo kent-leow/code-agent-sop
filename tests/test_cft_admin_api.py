@@ -409,13 +409,17 @@ class JobSettingsAndReport(Base):
         self.plan(response(), extra=("--gobiz-ssh-pub", CallPlan.gobiz_key(self)))
         self.record("gobiz (nea)", APP_ID)
         (self.run_dir / "secrets.enc.json").write_text(json.dumps({"app:gobiz (nea)": {
-            "key": "~/.cft-onboarding/run/key.pem", "scheme": "RSA-OAEP", "fields": {"sftpClientPassword": "Y2lwaGVy"}}}))
+            "key": "~/.cft-onboarding/run/key.pem", "scheme": "RSA-OAEP", "fields": {"sftpClientPassword": "Y2lwaGVy"}},
+            "app:nea": {"key": "~/.cft-onboarding/run/key.pem", "scheme": "RSA-OAEP", "fields": {"clientSecret": "Y2lwaGVy"}}}))
         self.config()
         md = self.report()
         self.assertIn(f"| 1 | app | `gobiz (nea)` | ✅ recorded | — | {APP_ID} |", md)
         self.assertIn("sftpClientPassword — RSA-OAEP ciphertext", md)
-        self.assertIn("openssl pkeyutl -decrypt", md)
+        self.assertIn("GOBIZ_SSH_PASSWORD=\"$(python3", md)
+        self.assertIn("'app:gobiz (nea)' sftpClientPassword | base64 -d | openssl pkeyutl -decrypt", md)
         self.assertIn("`job-config/terragrunt-staging.txt`", md)
+        self.assertIn("AGENCY_CLIENTSECRET=\"$(python3", md)
+        self.assertIn("'app:nea' clientSecret |", md)
         self.assertNotIn("Y2lwaGVy", md)
 
 

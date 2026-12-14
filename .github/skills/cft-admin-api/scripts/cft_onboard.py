@@ -733,6 +733,13 @@ def step_state(step, item) -> str:
             "error": "❌ not sent"}.get(item.get("status"), f"❌ {item.get('status')}")
 
 
+def secret_var(own: str, field: str, n: dict) -> str:
+    """Shell variable for a decrypted one-time secret: what it is used for, not the CFT field name."""
+    if own == f"app:{n['gobiz_app']}" and field == "sftpClientPassword":
+        return "GOBIZ_SSH_PASSWORD"                       # molb-util generate-terragrunt-config input
+    return "AGENCY_" + re.sub(r"[^A-Z0-9]+", "_", field.upper())   # handed to the agency (guide Step 10)
+
+
 def report_markdown(run: Path, req, plan, ids, calls, config_dir) -> str:
     n, items = req["names"], ids["items"]
     dirs = req["directions"]
@@ -770,11 +777,14 @@ def report_markdown(run: Path, req, plan, ids, calls, config_dir) -> str:
         for own, rec in enc.items():
             lines.append(f"- `{own}`: {', '.join(rec['fields'])} — RSA-OAEP ciphertext in `secrets.enc.json`, "
                          f"key `{rec['key']}` (this machine only)")
-        lines += ["", "Decrypt into a variable, never onto the screen, for example:", "", "```sh",
-                  "GOBIZ_SSH_PASSWORD=\"$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]]"
-                  "[\"fields\"][sys.argv[3]])' " + str(enc_path) + " 'app:" + n["gobiz_app"] + "' sftpClientPassword"
-                  " | base64 -d | openssl pkeyutl -decrypt -inkey ~/.cft-onboarding/" + run.name
-                  + "/key.pem -pkeyopt rsa_padding_mode:oaep)\"", "```"]
+        lines += ["", "Decrypt into a variable, never onto the screen:", "", "```sh"]
+        for own, rec in enc.items():
+            for field in rec["fields"]:
+                var = secret_var(own, field, n)
+                lines.append(f"{var}=\"$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]]"
+                             f"[\"fields\"][sys.argv[3]])' {enc_path} '{own}' {field} | base64 -d | openssl pkeyutl "
+                             f"-decrypt -inkey {rec['key']} -pkeyopt rsa_padding_mode:oaep)\"")
+        lines.append("```")
     else:
         lines.append("- none received (no create returned a one-time secret)")
     if req["webhook"]["wanted"]:
