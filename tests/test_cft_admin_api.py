@@ -300,11 +300,35 @@ class CallPlan(Base):
         guides = [m["guide"] for m in plan["manual"]]
         self.assertEqual(guides, ["Step 5a", "Step 6", "Step 7a", "Step 8", "Step 9", "Step 10"])
         md = (self.run_dir / "run-plan.md").read_text()
-        self.assertIn("| 3 | workflow | `gobiz-to-nea-staging`", md)
+        self.assertIn("| 6 | 👤 check portal → 🤖 create | Step 7 + 7a | Create workflow `gobiz-to-nea-staging`", md)
         self.assertIn("never copied by this tool", md)
         out = self.all_outputs(r)
         self.assertNotIn(SECRET, out)
         self.assertNotIn(EMAIL, out)
+
+    def test_plan_order_says_who_and_puts_inputs_first(self):
+        plan, _ = self.plan(response(**{"Do you require file transfer from Agency to GoBusiness?": "Yes",
+                                        "Do you require file encryption from Agency to GoBusiness?": "Yes"}))
+        steps = {s["id"]: s for s in plan["steps"]}
+        guides = [steps[o["call"]]["guide"] if "call" in o else plan["manual"][o["manual"]]["guide"]
+                  for o in plan["order"]]
+        self.assertEqual(guides, ["Step 2", "Step 3", "Step 4.2", "Step 5a", "Step 5b", "Step 6",
+                                  "Step 7a", "Step 7 + 7a", "Step 7 + 7a", "Step 8", "Step 9", "Step 10"])
+        self.assertEqual(len(plan["order"]), len(plan["steps"]) + len(plan["manual"]))
+        recorded_at = {r: i for i, o in enumerate(plan["order"]) if "manual" in o
+                       for r in plan["manual"][o["manual"]].get("record", [])}
+        for i, o in enumerate(plan["order"]):
+            if "call" in o:
+                self.assertEqual(o["who"], "agent")
+                for r in steps[o["call"]]["needs"]:
+                    self.assertLess(recorded_at[r], i, f"{r} must be recorded before {steps[o['call']]['name']}")
+        step9 = next(o for o in plan["order"] if "manual" in o and plan["manual"][o["manual"]]["guide"] == "Step 9")
+        self.assertEqual(step9["who"], "agent+person")
+        md = (self.run_dir / "run-plan.md").read_text()
+        self.assertIn("cannot list applications or workflows", md)
+        self.assertIn("| 1 | 👤 you | Step 2 |", md)
+        self.assertIn("| 2 | 👤 check portal → 🤖 create | Step 3 | Create app `gobiz (nea)`", md)
+        self.assertIn("| 4 | 👤 you → 🤖 records the ID | Step 5a |", md)
 
     def test_env_label_shortens_workflows_only(self):
         both = response(**{"Do you require file transfer from Agency to GoBusiness?": "Yes",

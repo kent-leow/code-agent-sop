@@ -132,7 +132,7 @@ Load a skill only when the step needs it. Profile: **all** = every variant · **
 | MR diff vs Jira AC | mr-evaluation | workspace | 7 |
 | Incident discussions | slack-search | workspace | 1 |
 
-Side workflows (outside the feature flow): understand-anything (agent, explain anything → `tldr.md`; uses any evidence skill above) · apex-onboarding · cft-agency-onboarding (cft-onboarding) · cft-admin-api (cft-auto-onboarding, POC) · env-chope (agent) · fix-vulnerabilities.
+Side workflows (outside the feature flow): understand-anything (agent, explain anything → `tldr.md`; uses any evidence skill above) · apex-onboarding · cft-admin-api + cft-agency-onboarding (cft-auto-onboarding, POC) · env-chope (agent) · fix-vulnerabilities.
 
 ### Availability
 

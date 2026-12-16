@@ -75,9 +75,9 @@ Calls need **unsandboxed** execution (AWS SSO cache, network). AWS SSO expired �
 ## Procedure
 
 1. **Check**: `cft_onboard.py check`. Exit 2 → show the problem list, stop; nothing was written.
-2. **Plan**: `cft_onboard.py plan` → show `run-plan.md` (call table + steps for a person).
+2. **Plan**: `cft_onboard.py plan` → show `run-plan.md`: one table in run order (`run-plan.json` `order`) with **Who** per row (🤖 agent / 👤 person). Plan mode: no call before the developer's go.
 3. **Reach**: `cft_call.py selftest`, then `health`.
-4. **Approve and create**, in plan order: show the step's body, ask the developer's yes, run `create "<step>" --write`. Steps marked ⛔ or waiting for IDs are done by a person first (portal), then `record`ed before the dependent create.
+4. **Approve and create**, in plan order: show the step's body, then ask whether it is already in the portal (the API has no list operation). Not there → that answer is the yes → `create "<step>" --write`; already there → `record` its ID instead. Steps marked ⛔ or waiting for IDs are done by a person first (portal), then `record`ed before the dependent create.
 5. Stop on the first error; never retry a create on your own.
 6. **Job settings**: `config` → the user pastes them, adds the KMS values (molb-util) and opens the merge request.
 7. **Report**: `report` → `run-report.md` in the ticket folder is the run's record.

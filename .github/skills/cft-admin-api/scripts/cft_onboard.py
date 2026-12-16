@@ -8,7 +8,8 @@ Subcommands (problems -> one `field: reason` line each on stderr; exit 0 ok · 1
         Nothing is written when any problem is found.
   plan  <DIR/request.json> --out DIR
         Builds the CFT calls in the guide's order and names (GoBiz app, agency app, workflows) plus
-        the steps left for a person -> DIR/run-plan.json + DIR/run-plan.md.
+        the steps left for a person, merged into one ordered list that says who does each
+        (agent / person) -> DIR/run-plan.json + DIR/run-plan.md.
   record <DIR> --name NAME --id ID [--kind app|workflow|key|webhook]
         Records an ID made by a person in the portal (keys, webhooks, an existing app) into DIR/ids.json.
   config <DIR> --out OUT
@@ -495,8 +496,9 @@ def build_plan(req: dict) -> dict:
     for i, s in enumerate(steps, 1):
         s["id"] = i
         s["needs"] = sorted({r for r in find_refs(s["body"]) if r not in produced})
+    manual = manual_steps(req, n)
     return {"schema": SCHEMA, "env": req["env"], "agency": req["agency"], "team": req["team"],
-            "steps": steps, "manual": manual_steps(req, n)}
+            "steps": steps, "manual": manual, "order": plan_order(steps, manual)}
 
 
 def manual_steps(req, n) -> list:
@@ -531,10 +533,27 @@ def manual_steps(req, n) -> list:
     m.append({"guide": "Step 7a", "what": "Look up the IDs of the GoBiz webhooks in the portal and record them",
               "values": gobiz_hooks, "record": ["webhook:" + h for h in gobiz_hooks]})
     m.append({"guide": "Step 8", "what": "Test the connection and a file transfer with the agency", "values": []})
-    m.append({"guide": "Step 9", "what": "Add the job settings (cft_onboard.py config) and the KMS-encrypted values "
-              "(molb-util onboarding tool); open the merge request", "values": []})
+    m.append({"guide": "Step 9", "who": "agent+person", "what": "The agent writes the job settings (cft_onboard.py "
+              "config); you add the KMS-encrypted values (molb-util onboarding tool) and open the merge request",
+              "values": []})
     m.append({"guide": "Step 10", "what": "Pass the account details to the agency in a password-protected zip", "values": []})
+    for x in m:
+        x.setdefault("who", "person")
     return m
+
+
+def guide_key(guide: str, is_call: bool) -> tuple:
+    """Sort key in guide order; a person's step goes before the call of the same step number
+    (Step 7a webhook IDs before the Step 7 + 7a workflow that waits for them)."""
+    g = re.match(r"Step (\d+)(\S*)", guide)
+    return (int(g.group(1)), is_call, g.group(2)) if g else (99, is_call, guide)
+
+
+def plan_order(steps, manual) -> list:
+    """One list in execution order: CFT calls (agent, after the person checks the portal) and steps for a person."""
+    rows = [(guide_key(s["guide"], True), i, {"call": s["id"], "who": "agent"}) for i, s in enumerate(steps)]
+    rows += [(guide_key(m["guide"], False), i, {"manual": i, "who": m["who"]}) for i, m in enumerate(manual)]
+    return [r[2] for r in sorted(rows, key=lambda r: (r[0], r[1]))]
 
 
 def short_settings(s) -> str:
@@ -550,20 +569,33 @@ def short_settings(s) -> str:
     return ", ".join(bits)
 
 
+WHO = {"call": "👤 check portal → 🤖 create", "record": "👤 you → 🤖 records the ID",
+       "person": "👤 you", "agent+person": "🤖 + 👤"}
+WHO_LEGEND = ("🤖 = this command does it · 👤 = you, in the CFT portal or outside. The Admin API cannot list "
+              "applications or workflows, so before each create you check the portal: already there → give its ID "
+              "(recorded, not created); not there → it is created after your yes.")
+
+
 def plan_markdown(req, plan) -> str:
     lines = [f"# CFT onboarding plan: {req['agency']['name']} ({req['agency']['code']}) on {req['env']}", "",
              f"Form response `{req['source']['response_id']}` ({req['source']['timestamp']}) · "
              f"{req['protocol']} · {req['zone_label']} → {req['zone']}"
              + (f" · team `{req['team']}`" if req["team"] else ""), "",
-             "## CFT calls (each needs your yes)", "",
-             "| # | Create | Name | Settings | Waits for | Guide |", "|---|---|---|---|---|---|"]
-    for s in plan["steps"]:
-        waits = "⛔ " + s["blocked"] if s.get("blocked") else ", ".join(f"`{r}`" for r in s["needs"]) or "—"
-        lines.append(f"| {s['id']} | {s['kind']} | `{s['name']}` | {short_settings(s)} | {waits} | {s['guide']} |")
-    lines += ["", "## Steps for a person", ""]
-    for i, m in enumerate(plan["manual"], 1):
-        vals = "; ".join(f"`{v}`" for v in m["values"])
-        lines.append(f"{i}. **{m['guide']}** — {m['what']}" + (f": {vals}" if vals else ""))
+             "## Plan (in order)", "",
+             f"{WHO_LEGEND}", "",
+             "| # | Who | Guide | Action | Waits for |", "|---|---|---|---|---|"]
+    steps = {s["id"]: s for s in plan["steps"]}
+    for i, o in enumerate(plan["order"], 1):
+        if "call" in o:
+            s = steps[o["call"]]
+            waits = "⛔ " + s["blocked"] if s.get("blocked") else ", ".join(f"`{r}`" for r in s["needs"]) or "—"
+            lines.append(f"| {i} | {WHO['call']} | {s['guide']} | Create {s['kind']} `{s['name']}` "
+                         f"({short_settings(s)}) | {waits} |")
+        else:
+            m = plan["manual"][o["manual"]]
+            who = WHO["record"] if m.get("record") else WHO[m["who"]]
+            vals = "; ".join(f"`{v}`" for v in m["values"])
+            lines.append(f"| {i} | {who} | {m['guide']} | {m['what']}" + (f": {vals}" if vals else "") + " | — |")
     if any("senderDecrypt" in s["body"].get("policyConfig", {}) for s in plan["steps"]):
         lines += ["", "> Encrypted workflows set `sensitive=yes`, `scanbypass=no` so CFT accepts the key settings "
                   "(API spec; the guide does not mention it). Check the first created workflow in the portal."]

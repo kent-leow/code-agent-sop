@@ -55,7 +55,7 @@ description: "Shared .docs/ work-folder resolver + naming convention: one folder
 ├── fixes/fix-{YYYYMMDD-HHMMSS}-{name}.md  # fix-task (one per issue batch)
 ├── investigation-<kebab-topic>/           # investigate → report.md, flowchart.mmd · investigate-apex → apex-report.md
 ├── understand-<kebab-topic>/tldr.md       # understand-anything
-├── cft-checklist[-<agency>].md            # cft-onboarding (suffix only when >1 agency)
+├── cft-checklist[-<agency>].md            # cft-auto-onboarding, card without a form (suffix only when >1 agency)
 └── vulnerability/vulnerabilities-{YYYYMMDD}.md  # fix-vulnerabilities
 ```
 
@@ -106,4 +106,4 @@ description: "Shared .docs/ work-folder resolver + naming convention: one folder
 - Never invent a Jira key or reuse one from unrelated work (no guessing from current branch)
 - Never write `.docs/` artefacts outside `DOCS_DIR`
 - Never rename/move a folder without user confirmation
-- Callers that are read-only towards Jira (e.g. cft-onboarding) pass `CAN_CREATE_JIRA=false`
+- Callers that are read-only towards Jira (e.g. cft-auto-onboarding) pass `CAN_CREATE_JIRA=false`

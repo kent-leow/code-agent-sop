@@ -225,8 +225,7 @@ Extended variant only.
 | `understand-anything` | Explain a feature, card, MR, flow or incident → `tldr.md` (read-only) | explain, how does, tldr |
 | `production-sanity-check` | Post-deploy verdict per app (ECS, ALB, logs before vs after), prod by default (read-only) | sanity check, did the deploy succeed |
 | `investigate-apex` | APEX Cloud API failures → Mermaid incident report | apex failure, correlation id |
-| `cft-onboarding` | CFT agency onboarding checklist from the live Confluence guide | cft, sftp to https |
-| `cft-auto-onboarding` | CFT onboarding from the form export: check, plan, approved Admin API calls, job settings, run report (POC, staging) | cft auto onboarding, cft form csv |
+| `cft-auto-onboarding` | The one CFT onboarding command: form export (CSV or Jira card) → check → plan mode (who does each step: agent or you) → portal check + approved Admin API create per application/workflow → job settings, run report (POC, staging). Card without a form → read-only checklist from the live guide | cft, cft onboarding, cft form csv, sftp to https |
 | `fix-vulnerabilities` | Fetch all GitLab security findings, fix each, re-sync | fix vulnerabilities, CVE fix |
 
 [↑ Back to contents](#contents)
