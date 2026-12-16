@@ -4,8 +4,8 @@
 Usage: cft_call.py --env staging|prod --run DIR [--write] [--confirm-prod "<op> <target>"] [--timeout 60] OP [ARG]
   OP: selftest              runner reachable + in-container encryption round trip (no CFT call)
       health                GET /admin/health
-      read-app ID           GET /admin/applications/{ID}
-      read-workflow ID      GET /admin/workflows/{ID}
+      read-app ID           GET /admin/applications/{ID}     -> DIR/existing/app-<ID>.json (non-secret fields)
+      read-workflow ID      GET /admin/workflows/{ID}        -> DIR/existing/workflow-<ID>.json
       create NAME           POST the plan step NAME from DIR/run-plan.json (needs --write)
 
 Guards, all checked before any network call:
@@ -290,16 +290,33 @@ def decrypt_probe(key: Path, b64: str) -> str:
 
 # ---------------------------------------------------------------- output
 
+def _strip_secrets(v):
+    if isinstance(v, dict):
+        return {k: _strip_secrets(x) for k, x in v.items() if not HIDE.search(k)}
+    if isinstance(v, list):
+        return [_strip_secrets(x) for x in v]
+    return v
+
+
 def safe_fields(body) -> dict:
-    """Non-secret fields only, for screen and ids.json."""
-    if not isinstance(body, dict):
-        return {}
-    out = {}
-    for k, v in body.items():
-        if HIDE.search(k):
-            continue
-        out[k] = v if isinstance(v, (str, int, float, bool)) or v is None else f"<{type(v).__name__}>"
-    return out
+    """Non-secret fields only, at every depth (workflow keys, webhooks, apps), for screen, ids.json, existing/."""
+    return _strip_secrets(body) if isinstance(body, dict) else {}
+
+
+def show(v) -> str:
+    return v if isinstance(v, str) else json.dumps(v, separators=(", ", ": "))
+
+
+def save_existing(run_dir: Path, op: str, arg: str, fields: dict) -> Path:
+    """A read of something already in CFT, kept for `cft_onboard.py reconcile` (non-secret fields only)."""
+    kind = "app" if op == "read-app" else "workflow"
+    ident = fields.get("clientId") if kind == "app" else fields.get("workflowId")
+    ident = ident if isinstance(ident, str) and WORKFLOW_ID.match(ident) else arg
+    folder = run_dir / "existing"
+    folder.mkdir(exist_ok=True)
+    path = folder / f"{kind}-{ident}.json"
+    path.write_text(json.dumps({"kind": kind, "id": ident, "read_at": now(), "fields": fields}, indent=2) + "\n")
+    return path
 
 
 def log_call(run_dir: Path, entry: dict):
@@ -394,7 +411,9 @@ def main(argv=None):
         return EXIT_CFT_ERROR
     print(f"CFT {status} OK" + (f" — ID {fields.get('clientId') or fields.get('workflowId')}" if a.op == "create" else ""))
     for k, v in fields.items():
-        print(f"  {k}: {v}")
+        print(f"  {k}: {show(v)}")
+    if a.op in ("read-app", "read-workflow"):
+        print(f"  saved: {save_existing(run_dir, a.op, a.arg, fields)} (for cft_onboard.py reconcile)")
     for k in res.get("enc", {}):
         print(f"  {k}: <encrypted to {run_dir / 'secrets.enc.json'}; never shown>")
     for k in lost:

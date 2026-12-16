@@ -39,7 +39,9 @@ Hint table only — verify every step against the fetched text; IF missing/renam
 | New agency, SFTP | all |
 | New agency, HTTPS | all; skip IP whitelisting; Step 4.2 not 4.1 |
 | New team, existing agency | agency Application, workflows, webhook; reuse GoBiz Application/keys |
-| SFTP→HTTPS, existing agency | HTTPS Client Application (4.2), workflows, credential hand-over; GoBiz Application + job config unchanged |
+| SFTP→HTTPS, existing agency, **replace** (agency moves its whole channel) | edit the same agency Application to HTTPS Client in the portal (no update API; whether the portal allows a type change is not in the guide → Gaps) at a time agreed with the agency, credential hand-over; workflows, GoBiz Application + job config unchanged |
+| SFTP→HTTPS, existing agency, **parallel** (agency keeps both) | new HTTPS Client Application (4.2) named like a team: `<agency>-https`, or `<agency>-<team>-https` for a team; its own workflows `gobiz-to-<agency>[-<team>]-https-<env>` / `<agency>[-<team>]-https-to-gobiz-<env>` (8–24 characters) and webhook `<agency>[-<team>]-https-<env>-webhook`; reuse GoBiz Application/keys; old Application + workflows stay; job config: add the new folder(s) next to the old ones under the agency code (the send job copies every file of the agency into every folder) |
+| SFTP→HTTPS, replace or parallel not stated | Gaps: ask the agency; never pick one |
 | New direction | that direction's workflow (+ keys if encrypted) |
 | Webhook change | webhook step + "Updating agency's webhook" |
 
@@ -56,7 +58,7 @@ Hint table only — verify every step against the fetched text; IF missing/renam
 
 ## Phase 5 — Gaps (each with suggested owner)
 
-Always check: zone + hostname for env · PGP required (agency expectation, not protocol) · existing Application/workflows in env (reuse vs create) · name collisions when adding a second protocol · webhook URL · test window + who confirms · credential hand-over channel.
+Always check: zone + hostname for env · PGP required (agency expectation, not protocol) · existing Application/workflows in env (reuse vs create) · protocol switch: replace the channel or keep both (agency decides) · name collisions and 24-character workflow limit when adding a second channel · second channel: every file of the agency goes to both channels (no routing by licence or team in the send job) · webhook URL · test window + who confirms · credential hand-over channel.
 
 ## Phase 6 — Write checklist
 

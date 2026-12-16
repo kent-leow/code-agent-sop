@@ -1,6 +1,6 @@
 ---
 name: cft-admin-api
-description: "Onboard an agency to CFT (Cloud File Transfer) from a FormSG onboarding export (CSV): check the form, plan the CFT Admin API calls with names from the CFT Guide for Devs, create applications and workflows one approved call at a time from inside our network, record IDs, keep one-time secrets encrypted, and write ready-to-paste job settings and a run report. Proof of concept on staging; production is refused until switched on. Use when: cft onboarding from form, cft admin api, create cft application, create cft workflow, cft csv, automate cft onboarding."
+description: "Onboard an agency to CFT (Cloud File Transfer) from a FormSG onboarding export (CSV): check the form, plan the CFT Admin API calls with names from the CFT Guide for Devs, create applications and workflows one approved call at a time from inside our network, record IDs, keep one-time secrets encrypted, and write ready-to-paste job settings and a run report. When the agency is already in CFT, compares what is there with the form (update: SFTP→HTTPS or zone change as a replaced channel or a second parallel channel such as nea-https, direction, key rotation, webhooks), asks a question with side effects per difference and suggests the next steps. Proof of concept on staging; production is refused until switched on. Use when: cft onboarding from form, cft admin api, create cft application, create cft workflow, cft csv, automate cft onboarding, cft update existing agency, cft sftp to https, cft second channel, keep sftp and https."
 argument-hint: "form export CSV path + env (staging) [+ --team, --env-label, --gobiz-ssh-pub]"
 metadata:
   category: operations
@@ -11,7 +11,7 @@ metadata:
 
 # CFT Admin API
 
-**Input**: FormSG export CSV (`Response ID` header row, one response) + env → **Output**: run folder with `request.json`, `run-plan.json` / `run-plan.md`, `ids.json`, `calls.jsonl`, `secrets.enc.json`, `job-config/`, `run-report.md`.
+**Input**: FormSG export CSV (`Response ID` header row, one response) + env [+ IDs of what the agency already has in CFT] → **Output**: run folder with `request.json`, `run-plan.json` / `run-plan.md`, `ids.json`, `calls.jsonl`, `secrets.enc.json`, `existing/` + `reconcile.json` / `reconcile.md` (agency already in CFT), `job-config/`, `run-report.md`.
 
 Driven by the `cft-auto-onboarding` command.
 
@@ -25,6 +25,34 @@ Naming and settings follow the Confluence "CFT: Guide for Devs" (page `283475666
 | Limits | 50 applications / 25 workflows per project (`429 QUOTA_EXCEEDED`), 100 calls per 10 minutes (`429 RATE_LIMITED`), names unique (`409 CONFLICT`), workflow name = vanity ID 8–24 characters |
 | Staging project | `01HKNY9FQR83XA52QTV0ZTKT3E` |
 | Call runner (POC) | ECS Exec into `staging-ecs` / `staging-castle-mock` (container `staging-castle-mock`), AWS profile `staging` |
+
+## How agencies, teams and channels map to CFT and our jobs
+
+CFT has no "agency" or "team" object. An application is only a login; the links below are what make `mom-eais` "MOM".
+
+| Piece | Rule | Where it lives |
+|---|---|---|
+| GoBiz app `gobiz (<agency>)` | One per agency, SFTP Client, Internet, even with many teams or channels (guide Step 3). Its clientId is the SFTP username of both jobs (`MOLB_INTERNET_CFT_<CODE>_USER_NAME`) | CFT |
+| Agency app `<agency>[-<team>]` | One per team (guide Step 4): its own login, zone, type (SFTP or HTTPS Client), credentials | CFT |
+| Workflow `gobiz-to-<slug>-<env>` / `<slug>-to-gobiz-<env>` | Pairs the GoBiz app with one agency app (sender / receiver). Metadata Sender / Receiver Agency = `<agency>` is the only place CFT records the agency. Its name (vanity ID, 8–24 characters) is the SFTP folder | CFT |
+| Keys | KEY 1, 3, 4 one per agency; KEY 2 holds the agency's own public key, `…-to-<slug>`: reuse it when the team or channel sends the same key | CFT |
+| Job settings | Keyed by agency code: one `<CODE>:` block, one set of credentials (the GoBiz app), one `upload-folders` / `download-folders` entry per workflow | `molb-sftp-send-to-agency-job`, `molb-sftp-receive-from-agency-job` `application-<env>.yml` |
+| File fan-out | The send job copies **every** file of the agency into **every** folder under `<CODE>:` (no routing by licence or team). A new team or channel folder gets all of the agency's files; a folder with `{}` gets them unencrypted | send job `AttachmentFilesCopyService` |
+| Onboarding Portal / Agency Portal | No CFT team. OP `Licence.group_id` points to an Agency Portal group (which officers see a licence), unrelated to CFT | monorepo |
+
+Nothing checks these names: a workflow paired with the wrong app, or a folder under the wrong `<CODE>:`, is not caught. `reconcile` follows the same links (names first, then the apps at both ends of a workflow).
+
+### Protocol or zone change: replace or keep both
+
+When the form asks for another type or zone than the agency app in CFT, `reconcile` asks `agency_app`. The agency decides (no option is recommended):
+
+| Answer | CFT | Job settings | Hand-over |
+|---|---|---|---|
+| `replace` — the agency moves its whole channel | A person edits the **same** application in the portal (the Admin API has no update). Same ID, so the workflows stay; the old connection stops at that moment: agree the time | No change | New credentials from the portal edit |
+| `parallel` — the agency keeps both | New app named like a team: `<agency>-<protocol>`, or `<agency>-<team>-<protocol>` with a team (e.g. `nea-https`, `mom-eais-https`). New workflows `gobiz-to-<agency>[-<team>]-<protocol>-<env>` (shortened to `-stg`; `--set` when still over 24), webhook `<agency>[-<team>]-<protocol>-<env>-webhook`; GoBiz app and keys reused. The old app and its workflows stay as they are (no dropped-direction question for them) | Add the new folder(s) under the same `<CODE>:` next to the old ones; the agency then gets each file on both channels (fan-out) | The new app's credentials |
+| `keep` | Nothing: the form is wrong, the run stops | — | — |
+
+An app already in CFT with the parallel name and the wanted type (given and read) is taken as the second channel without a question.
 
 ## Settings
 
@@ -42,7 +70,7 @@ Naming and settings follow the Confluence "CFT: Guide for Devs" (page `283475666
 
 | Class | Operations | Staging | Production |
 |---|---|---|---|
-| offline | `check`, `plan`, `record`, `config`, `report` | run | run |
+| offline | `check`, `plan`, `record`, `reconcile`, `config`, `report` | run | run |
 | read | `selftest`, `health`, `read-app`, `read-workflow` | run | refused in POC |
 | write | `create <step>` | show the step, get the developer's yes, then `--write`; one create per yes | refused in POC; after the switch: `--write --confirm-prod "create <step>"` only after the user confirms twice |
 
@@ -62,9 +90,10 @@ Naming and settings follow the Confluence "CFT: Guide for Devs" (page `283475666
 | `python3 $S/cft_onboard.py check <csv> --env staging --out <run> [--response-id ID] [--team T] [--env-label L] [--gobiz-ssh-pub FILE] [--allow-test]` | Checks the form (agency, environment, protocol, zone, directions, SSH and PGP keys, webhook, IP list, name lengths); lists every problem at once; writes `request.json` (no secrets) | none |
 | `python3 $S/cft_onboard.py plan <run>/request.json --out <run>` | Exact CFT calls (GoBiz app, agency app, workflows) with guide names and bodies, plus the steps for a person → `run-plan.json`, `run-plan.md` | none |
 | `python3 $S/cft_call.py --env staging --run <run> selftest` | Runner reachable; in-runner encryption round trip | ECS Exec |
-| `python3 $S/cft_call.py --env staging --run <run> health \| read-app ID \| read-workflow ID` | One read through the runner; prints status and non-secret fields | ECS Exec + token |
+| `python3 $S/cft_call.py --env staging --run <run> health \| read-app ID \| read-workflow ID` | One read through the runner; prints status and non-secret fields at every depth (workflow keys, webhooks, apps); a read also saves them to `<run>/existing/app-<ID>.json` / `workflow-<ID>.json` for `reconcile` | ECS Exec + token |
 | `python3 $S/cft_call.py --env staging --run <run> --write create "<step name>"` | One create; records the result in `ids.json`, `calls.jsonl`, `secrets.enc.json` | ECS Exec + token |
 | `python3 $S/cft_onboard.py record <run> --name NAME --id ID [--kind app\|workflow\|key\|webhook]` | Records an ID made by a person in the portal (keys, webhooks, an existing GoBiz app); refuses a bad ID or a different ID for a recorded name | none |
+| `python3 $S/cft_onboard.py reconcile <run> [--answer QUESTION=OPTION]... [--set agency_app\|gobiz_to_agency\|agency_to_gobiz\|agency_key=NAME]... [--repo <monorepo> [--repo-ref REF]]` | The agency is already in CFT: compares `existing/` with the form → change type (`new-agency`, `new-team`, `update`, `already-onboarded`) and kind (protocol switch, zone change, second channel, new or dropped direction, encryption change, PGP key rotation, webhook change, inactive workflow); one question per difference (`agency_app`: `replace` / `parallel` / `keep`, see the section above) with options and side effects (follow-ups appear as answers come in; answers are kept); records what is reused into `ids.json` (source `existing`); optional repo check of the job settings (names only, never values); suggested next steps → `reconcile.json`, `reconcile.md`; rewrites the plan (reused items ✅, creates held while a question is open, portal edits of applications and workflows and deactivations as steps for a person) | none (git read for `--repo`) |
 | `python3 $S/cft_onboard.py config <run> --out <run>/job-config` | Ready-to-paste `application-<env>.yml` blocks for `molb-sftp-send-to-agency-job` / `molb-sftp-receive-from-agency-job` and the Terragrunt variable names (username = GoBiz app clientId; sensitive values from molb-util `npm run generate-terragrunt-config`) | none |
 | `python3 $S/cft_onboard.py report <run> --out <run>/run-report.md` | Request summary, call results and IDs, steps left for a person, where the encrypted secrets are, next actions | none |
 
@@ -77,6 +106,7 @@ Calls need **unsandboxed** execution (AWS SSO cache, network). AWS SSO expired �
 1. **Check**: `cft_onboard.py check`. Exit 2 → show the problem list, stop; nothing was written.
 2. **Plan**: `cft_onboard.py plan` → show `run-plan.md`: one table in run order (`run-plan.json` `order`) with **Who** per row (🤖 agent / 👤 person). Plan mode: no call before the developer's go.
 3. **Reach**: `cft_call.py selftest`, then `health`.
+3a. **Already in CFT?** Ask the developer whether the agency already has applications or workflows in CFT on this env (the API cannot list). Yes → `read-app` / `read-workflow` each ID they give → `reconcile` → ask each open question with its options and side effects → `reconcile --answer QUESTION=OPTION` until none is open → show the suggested next steps; the rewritten plan reuses what exists and holds every create until then. A protocol or zone change asks `agency_app`: `replace` (a person edits the same app in the portal), `parallel` (second channel named like a team, its own workflows, extra job folders) or `keep` (form wrong: stops the run). Never answer it for the developer; the agency decides.
 4. **Approve and create**, in plan order: show the step's body, then ask whether it is already in the portal (the API has no list operation). Not there → that answer is the yes → `create "<step>" --write`; already there → `record` its ID instead. Steps marked ⛔ or waiting for IDs are done by a person first (portal), then `record`ed before the dependent create.
 5. Stop on the first error; never retry a create on your own.
 6. **Job settings**: `config` → the user pastes them, adds the KMS values (molb-util) and opens the merge request.
@@ -108,5 +138,9 @@ Until then `cft_call.py --env prod` refuses before any network call. After the s
 | `CFT 400 VALIDATION_ERROR` + field list | fix the form or the plan; nothing created |
 | `CFT 401` | token rejected: check `CFT_<ENV>_*` client settings |
 | `CFT 403 PROJECT_ACCESS_DENIED` / `FORBIDDEN` | our client lacks the project or the Create role: ask the CFT team |
-| `CFT 409 CONFLICT` | name exists in CFT: look up its ID in the portal and record it |
+| `CFT 409 CONFLICT` | name exists in CFT: look up its ID in the portal and record it (or read it and run `reconcile`) |
+| `reconcile`: `nothing in <run>/existing` | read each existing item first (`read-app` / `read-workflow`) |
+| `reconcile`: `--answer X=Y: options are …` / `--set …: workflow names are 8-24 characters` | wrong option or name; nothing written |
+| `reconcile`: `no workflow name for <channel> fits 8-24 characters` | `parallel` with a long team name: give one with `--set gobiz_to_agency=NAME` (and `agency_to_gobiz`); nothing written |
+| `reconcile`: `note: answer X no longer applies` | an earlier answer removed that question; the answer is kept but unused |
 | `CFT 429 QUOTA_EXCEEDED` / `RATE_LIMITED` | quota full (ask the CFT team to raise it) or wait `Retry-After`; never retried automatically |

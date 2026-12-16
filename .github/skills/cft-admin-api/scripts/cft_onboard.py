@@ -9,9 +9,18 @@ Subcommands (problems -> one `field: reason` line each on stderr; exit 0 ok · 1
   plan  <DIR/request.json> --out DIR
         Builds the CFT calls in the guide's order and names (GoBiz app, agency app, workflows) plus
         the steps left for a person, merged into one ordered list that says who does each
-        (agent / person) -> DIR/run-plan.json + DIR/run-plan.md.
+        (agent / person) -> DIR/run-plan.json + DIR/run-plan.md. Uses DIR/reconcile.json when there is one.
   record <DIR> --name NAME --id ID [--kind app|workflow|key|webhook]
         Records an ID made by a person in the portal (keys, webhooks, an existing app) into DIR/ids.json.
+  reconcile <DIR> [--answer QUESTION=OPTION]... [--set agency_app|gobiz_to_agency|agency_to_gobiz|agency_key=NAME]...
+              [--repo MONOREPO [--repo-ref REF]]
+        The agency already has applications/workflows in CFT: compares the reads saved by `cft_call.py read-app|
+        read-workflow` (DIR/existing/) with the form -> change type (new-agency, new-team, update, already-onboarded),
+        a question with options and side effects for each difference (protocol or zone change: replace the channel
+        or keep both; direction, encryption, key rotation, webhooks), what is reused (recorded into ids.json, source
+        "existing"), the job settings already
+        in the repo (names only) and the suggested next steps -> DIR/reconcile.json + DIR/reconcile.md; then rewrites
+        the plan. Answers are kept: re-run with the next --answer until no question is open.
   config <DIR> --out OUT
         Ready-to-paste job settings (guide Step 9) for the send and receive jobs + Terragrunt variable names.
   report <DIR> --out FILE [--config OUT]
@@ -25,10 +34,12 @@ from __future__ import annotations
 import argparse
 import base64
 import csv
+import hashlib
 import ipaddress
 import json
 import re
 import struct
+import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -186,23 +197,60 @@ def normalize_ssh_key(raw: str, types: tuple = None):
     return f"{parts[0]} {parts[1]}", None
 
 
+PGP_BEGIN, PGP_END = "-----BEGIN PGP PUBLIC KEY BLOCK-----", "-----END PGP PUBLIC KEY BLOCK-----"
+
+
+def _pgp_data(text: str) -> bytes:
+    inner = text[len(PGP_BEGIN):-len(PGP_END)].strip().splitlines()
+    body = [ln.strip() for ln in inner if ln.strip() and ":" not in ln and not ln.strip().startswith("=")]
+    return base64.b64decode("".join(body), validate=True)
+
+
+def _first_packet(data: bytes):
+    """(tag, body) of the first OpenPGP packet; body is None when the length runs past the data."""
+    if not data or not data[0] & 0x80:
+        return None, None
+    if data[0] & 0x40:                                    # new format (RFC 4880 4.2.2)
+        tag, l1 = data[0] & 0x3F, data[1] if len(data) > 1 else 0
+        if l1 < 192:
+            size, off = l1, 2
+        elif l1 < 224:
+            size, off = ((l1 - 192) << 8) + (data[2] if len(data) > 2 else 0) + 192, 3
+        else:
+            size, off = int.from_bytes(data[2:6], "big"), 6
+    else:                                                 # old format
+        tag, n = (data[0] >> 2) & 0x0F, {0: 1, 1: 2, 2: 4}.get(data[0] & 3)
+        if n is None:
+            return tag, None
+        size, off = int.from_bytes(data[1:1 + n], "big"), 1 + n
+    return tag, data[off:off + size] if off + size <= len(data) else None
+
+
+def pgp_key_id(armored: str):
+    """PGP key ID (last 16 hex of the v4 fingerprint, what `gpg --import` prints; guide Appendix) or None."""
+    try:
+        tag, body = _first_packet(_pgp_data(armored))
+    except Exception:
+        return None
+    if tag != 6 or not body or body[0] != 4:
+        return None
+    return hashlib.sha1(b"\x99" + len(body).to_bytes(2, "big") + body).hexdigest().upper()[-16:]
+
+
 def check_pgp_public_key(raw: str):
     """Return (armored key, None) or (None, reason)."""
     text = raw.strip().lstrip("'").strip().replace("\r\n", "\n")
     if "PRIVATE KEY" in text.upper():
         return None, "this is a private key; only a public key is accepted"
-    begin, end = "-----BEGIN PGP PUBLIC KEY BLOCK-----", "-----END PGP PUBLIC KEY BLOCK-----"
-    if not (text.startswith(begin) and text.endswith(end)):
+    if not (text.startswith(PGP_BEGIN) and text.endswith(PGP_END)):
         return None, "must be an armored PGP public key block (BEGIN/END PGP PUBLIC KEY BLOCK)"
-    inner = text[len(begin):-len(end)].strip().splitlines()
-    body = [ln.strip() for ln in inner if ln.strip() and ":" not in ln and not ln.strip().startswith("=")]
     try:
-        data = base64.b64decode("".join(body), validate=True)
+        data = _pgp_data(text)
     except Exception:
         return None, "PGP key data is not valid base64"
-    if not data or not data[0] & 0x80:
+    tag, _ = _first_packet(data)
+    if tag is None:
         return None, "PGP key data is not an OpenPGP packet"
-    tag = data[0] & 0x3F if data[0] & 0x40 else (data[0] >> 2) & 0x0F
     if tag != 6:
         return None, "PGP block does not start with a public key packet"
     return text, None
@@ -378,6 +426,7 @@ def build_request(csv_path: Path, env: str, team, env_label, gobiz_ssh_pub, resp
         "directions": directions,
         "agency_ssh_public_key": agency_ssh,
         "agency_pgp_public_key": pgp,
+        "agency_pgp_key_id": pgp_key_id(pgp) if pgp else None,
         "gobiz_ssh_public_key": gobiz_ssh,
         "webhook": {"wanted": webhook_wanted, "url": webhook_url if webhook_wanted else None,
                     "password": WEBHOOK_PASSWORD_NOTE if webhook_wanted else None},
@@ -471,8 +520,14 @@ def workflow_step(req, n, direction) -> dict:
     return {"name": name, "kind": "workflow", "op": "create-workflow", "guide": "Step 7 + 7a", "body": body}
 
 
-def build_plan(req: dict) -> dict:
-    n = req["names"]
+def build_plan(req: dict, rec=None) -> dict:
+    """CFT calls + steps for a person. With reconcile.json: names chosen there, items already in CFT are reused
+    (no call), and every create waits while a reconcile question is open or the run is stopped."""
+    n = names_for(req, rec)
+    dec = (rec or {}).get("decisions") or {}
+    have = dec.get("records") or {}
+    hold = (f"reconcile stopped the run: {dec['stopped']}" if dec.get("stopped") else
+            "answer the reconcile question(s) first: " + ", ".join(rec["pending"]) if rec and rec.get("pending") else None)
     steps = []
     gobiz = {"name": n["gobiz_app"], "kind": "app", "op": "create-app", "guide": "Step 3",
              "body": {"appName": n["gobiz_app"], "appZone": "Internet", "appType": "SFTP Client",
@@ -492,30 +547,47 @@ def build_plan(req: dict) -> dict:
         if req["directions"][direction]["enabled"]:
             steps.append(workflow_step(req, n, direction))
 
+    for s in steps:
+        own = f"{s['kind']}:{s['name']}"
+        if own in have:
+            s["existing"] = have[own]
+            s.pop("blocked", None)
+        elif hold:
+            s["blocked"] = hold
     produced = {f"app:{s['name']}" for s in steps if s["kind"] == "app"}
     for i, s in enumerate(steps, 1):
         s["id"] = i
-        s["needs"] = sorted({r for r in find_refs(s["body"]) if r not in produced})
-    manual = manual_steps(req, n)
+        s["needs"] = [] if s.get("existing") else sorted({r for r in find_refs(s["body"]) if r not in produced})
+    manual = manual_steps(req, n, dec, steps)
     return {"schema": SCHEMA, "env": req["env"], "agency": req["agency"], "team": req["team"],
             "steps": steps, "manual": manual, "order": plan_order(steps, manual)}
 
 
-def manual_steps(req, n) -> list:
+def manual_steps(req, n, dec=None, steps=()) -> list:
+    dec = dec or {}
+    have = dec.get("records") or {}
+    creates = {s["kind"] for s in steps if not s.get("existing")} if steps else {"workflow"}
     m = []
     if req["ip_allow_list"]["needed"]:
         m.append({"guide": "Step 1", "what": "Ask CFT to allow-list the agency's IP addresses",
                   "values": req["ip_allow_list"]["entries"]})
-    if not req["gobiz_ssh_public_key"]:
+    if not req["gobiz_ssh_public_key"] and f"app:{n['gobiz_app']}" not in have:
         m.append({"guide": "Step 2", "what": "Generate the GoBiz SSH key pair with the molb-util onboarding tool "
                   "(npm run generate-gobiz-ssh-key), then re-run check with --gobiz-ssh-pub", "values": []})
-    reuse = " Skip a key that already exists from another team of this agency and record its ID."
+    reuse = " Skip a key that already exists from another team or channel of this agency and record its ID."
+    app_edit = dec.get("app_edit")
+    if app_edit:                                             # replace the channel: same application, edited by a person
+        m.append({"guide": "Step 4 (edit)", "what": f"In the CFT portal, edit application {app_edit['app']}: "
+                  + "; ".join(app_edit["changes"]) + " (the Admin API cannot update applications; at the switch time "
+                  f"agreed with the agency — their {app_edit['old']} connection stops then). Note the new credentials "
+                  "for Step 10", "values": []})
     if req["directions"]["gobiz_to_agency"]["encrypted"]:
         k1, k2 = n["key_gobiz_to_agency_decrypt"], n["key_gobiz_to_agency_encrypt"]
         m.append({"guide": "Step 5a", "what": (
             f"In the CFT portal (Keys): KEY 1 `{k1}` (Sender, PGP, expiry 1 year, tags `{n['key_tag_gobiz_to_agency']}` "
             f"+ its PGP key ID); KEY 2 `{k2}` (Receiver, PGP, paste the agency's public key from the form, tags "
-            f"`{n['key_tag_gobiz_to_slug']}` + the agency key's PGP key ID). Record each key ID." + reuse),
+            f"`{n['key_tag_gobiz_to_slug']}` + the agency key's PGP key ID"
+            + (f" `{req['agency_pgp_key_id']}`" if req.get("agency_pgp_key_id") else "") + "). Record each key ID." + reuse),
             "values": [k1, k2], "record": ["key:" + k1, "key:" + k2]})
     if req["directions"]["agency_to_gobiz"]["encrypted"]:
         k3, k4 = n["key_agency_to_gobiz_decrypt"], n["key_agency_to_gobiz_encrypt"]
@@ -529,14 +601,33 @@ def manual_steps(req, n) -> list:
         m.append({"guide": "Step 6", "what": f"Create the agency webhook in the portal (zone {req['zone']}) with the URL "
                   "from the form and the password from the form export, then record its ID",
                   "values": [n["webhook_agency"], req["webhook"]["url"]], "record": ["webhook:" + n["webhook_agency"]]})
-    gobiz_hooks = [n["webhook_notification"]] + ([n["webhook_consumer"]] if req["directions"]["agency_to_gobiz"]["enabled"] else [])
-    m.append({"guide": "Step 7a", "what": "Look up the IDs of the GoBiz webhooks in the portal and record them",
-              "values": gobiz_hooks, "record": ["webhook:" + h for h in gobiz_hooks]})
+    if "workflow" in creates:
+        gobiz_hooks = [n["webhook_notification"]] + ([n["webhook_consumer"]] if req["directions"]["agency_to_gobiz"]["enabled"] else [])
+        m.append({"guide": "Step 7a", "what": "Look up the IDs of the GoBiz webhooks in the portal and record them",
+                  "values": gobiz_hooks, "record": ["webhook:" + h for h in gobiz_hooks]})
+    for e in dec.get("edits") or []:
+        m.append({"guide": "Step 7 (edit)", "what": f"In the CFT portal, edit workflow `{e['workflow']}` (`{e['id']}`): "
+                  + "; ".join(e["fixes"]) + " (the Admin API cannot update workflows; agree the time with the agency)",
+                  "values": []})
+    for x in dec.get("deactivate") or []:
+        m.append({"guide": "Step 7 (deactivate)", "what": f"In the CFT portal, deactivate workflow `{x['workflow']}` "
+                  f"(`{x['id']}`), then remove its folder from the {x['job']} settings", "values": []})
     m.append({"guide": "Step 8", "what": "Test the connection and a file transfer with the agency", "values": []})
+    kept = [d for d in DIRS if req["directions"][d]["enabled"] and f"workflow:{n[d]}" in have]
     m.append({"guide": "Step 9", "who": "agent+person", "what": "The agent writes the job settings (cft_onboard.py "
-              "config); you add the KMS-encrypted values (molb-util onboarding tool) and open the merge request",
-              "values": []})
-    m.append({"guide": "Step 10", "what": "Pass the account details to the agency in a password-protected zip", "values": []})
+              "config); you add the KMS-encrypted values (molb-util onboarding tool) and open the merge request"
+              + (f". Existing workflow folder(s) {', '.join(f'`{n[d]}`' for d in kept)} stay: if the repo already "
+                 "has them (reconcile.md), nothing changes for them" if kept else ""), "values": []})
+    if app_edit:
+        m.append({"guide": "Step 10", "what": f"Pass the new {req['app_type']} account details of {app_edit['app']} "
+                  "(from the portal edit) to the agency in a password-protected zip", "values": []})
+    elif f"app:{n['agency_app']}" in have:
+        m.append({"guide": "Step 10", "what": "Nothing new to hand over: the agency's application is reused "
+                  "(skip unless the agency asks)", "values": []})
+    else:
+        m.append({"guide": "Step 10", "what": "Pass the account details to the agency in a password-protected zip"
+                  + (f" (second channel `{n['agency_app']}`; {dec['old_app']} stays as it is)"
+                     if dec.get("channel") == "parallel" else ""), "values": []})
     for x in m:
         x.setdefault("who", "person")
     return m
@@ -576,24 +667,36 @@ WHO_LEGEND = ("🤖 = this command does it · 👤 = you, in the CFT portal or o
               "(recorded, not created); not there → it is created after your yes.")
 
 
-def plan_markdown(req, plan) -> str:
+def plan_markdown(req, plan, ids=None, rec=None) -> str:
+    items = (ids or {}).get("items") or {}
     lines = [f"# CFT onboarding plan: {req['agency']['name']} ({req['agency']['code']}) on {req['env']}", "",
              f"Form response `{req['source']['response_id']}` ({req['source']['timestamp']}) · "
              f"{req['protocol']} · {req['zone_label']} → {req['zone']}"
-             + (f" · team `{req['team']}`" if req["team"] else ""), "",
-             "## Plan (in order)", "",
+             + (f" · team `{req['team']}`" if req["team"] else ""), ""]
+    if rec:
+        lines += [f"Existing setup in CFT: **{rec['change_type']}**" + (f" ({', '.join(rec['kinds'])})" if rec["kinds"] else "")
+                  + " — comparison, questions and next steps in `reconcile.md`.", ""]
+        if rec.get("pending"):
+            lines += [f"> ⛔ No create until these are answered: {', '.join(f'`{p}`' for p in rec['pending'])}.", ""]
+    lines += ["## Plan (in order)", "",
              f"{WHO_LEGEND}", "",
              "| # | Who | Guide | Action | Waits for |", "|---|---|---|---|---|"]
     steps = {s["id"]: s for s in plan["steps"]}
     for i, o in enumerate(plan["order"], 1):
         if "call" in o:
             s = steps[o["call"]]
+            if s.get("existing"):
+                lines.append(f"| {i} | ✅ in CFT | {s['guide']} | Reuse {s['kind']} `{s['name']}` (`{s['existing']}`), "
+                             "already in CFT | — |")
+                continue
             waits = "⛔ " + s["blocked"] if s.get("blocked") else ", ".join(f"`{r}`" for r in s["needs"]) or "—"
             lines.append(f"| {i} | {WHO['call']} | {s['guide']} | Create {s['kind']} `{s['name']}` "
                          f"({short_settings(s)}) | {waits} |")
         else:
             m = plan["manual"][o["manual"]]
             who = WHO["record"] if m.get("record") else WHO[m["who"]]
+            if m.get("record") and all(items.get(r, {}).get("id") for r in m["record"]):
+                who = "✅ recorded"
             vals = "; ".join(f"`{v}`" for v in m["values"])
             lines.append(f"| {i} | {who} | {m['guide']} | {m['what']}" + (f": {vals}" if vals else "") + " | — |")
     if any("senderDecrypt" in s["body"].get("policyConfig", {}) for s in plan["steps"]):
@@ -617,11 +720,17 @@ def cmd_plan(a):
     req = load_json(Path(a.request))
     if req.get("schema") != SCHEMA:
         die(f"{a.request}: not a request.json from 'check' (schema {SCHEMA})")
-    plan = build_plan(req)
     out = Path(a.out)
+    rec = load_rec(out) if (out / "reconcile.json").exists() else None
+    if rec and rec.get("env") != req["env"]:
+        die(f"{out / 'reconcile.json'} is for {rec.get('env')}, the request for {req['env']}")
+    ids = load_json(out / "ids.json") if (out / "ids.json").exists() else None
+    plan = build_plan(req, rec)
     out.mkdir(parents=True, exist_ok=True)
     (out / "run-plan.json").write_text(json.dumps(plan, indent=2) + "\n")
-    (out / "run-plan.md").write_text(plan_markdown(req, plan))
+    (out / "run-plan.md").write_text(plan_markdown(req, plan, ids, rec))
+    if rec:
+        print(f"using reconcile.json: {rec['change_type']}" + (f", open: {', '.join(rec['pending'])}" if rec["pending"] else ""))
     blocked = sum(1 for s in plan["steps"] if s.get("blocked"))
     print(f"OK: {len(plan['steps'])} CFT call(s) ({blocked} blocked), {len(plan['manual'])} step(s) for a person "
           f"-> {out / 'run-plan.md'}")
@@ -664,18 +773,645 @@ def cmd_record(a):
     if len(matches) > 1:
         die(f"'{a.name}' matches {', '.join(matches)}; give --kind", 2)
     own = matches[0] if matches else f"{a.kind}:{a.name}"
-    prev = ids["items"].get(own, {})
-    if prev.get("id") and prev["id"] != a.id:
-        die(f"{own} is already recorded with ID {prev['id']}; edit ids.json by hand only if that ID is wrong", 2)
-    ids["items"][own] = {**prev, "name": a.name, "kind": own.split(":", 1)[0], "id": a.id,
-                         "status": prev.get("status") if prev.get("id") else "recorded",
-                         "source": prev.get("source", "manual"), "at": prev.get("at") or now_utc()}
+    try:
+        put_id(ids, own, a.id, "manual")
+    except Problems as e:
+        die(e.items[0], 2)
     (run / "ids.json").write_text(json.dumps(ids, indent=2) + "\n")
     print(f"OK: {own} = {a.id}")
 
 
+def put_id(ids: dict, own: str, ident: str, source: str):
+    """The one way an ID enters ids.json: a different ID for a recorded name is refused."""
+    prev = ids["items"].get(own, {})
+    if prev.get("id") and prev["id"] != ident:
+        raise Problems([f"{own} is already recorded with ID {prev['id']}; edit ids.json by hand only if that ID is wrong"])
+    ids["items"][own] = {**prev, "name": own.split(":", 1)[1], "kind": own.split(":", 1)[0], "id": ident,
+                         "status": prev.get("status") if prev.get("id") else "recorded",
+                         "source": prev.get("source", source), "at": prev.get("at") or now_utc()}
+
+
 def now_utc() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# ---------------------------------------------------------------- reconcile (what is already in CFT vs the form)
+
+DIRS = ("gobiz_to_agency", "agency_to_gobiz")
+DIR_LABEL = {"gobiz_to_agency": "GoBiz to agency", "agency_to_gobiz": "agency to GoBiz"}
+DIR_JOB = {"gobiz_to_agency": "send", "agency_to_gobiz": "receive"}
+AGENCY_END = {"gobiz_to_agency": "receiverApp", "agency_to_gobiz": "senderApp"}
+GOBIZ_END = {"gobiz_to_agency": "senderApp", "agency_to_gobiz": "receiverApp"}
+END_LABEL = {"receiverApp": "receiver app", "senderApp": "sender app"}
+QUOTA = {"staging": {"application": 50, "workflow": 25}}          # per project (SKILL.md limits)
+SETTABLE = {"agency_app": "agency_app", "gobiz_to_agency": "gobiz_to_agency", "agency_to_gobiz": "agency_to_gobiz",
+            "agency_key": "key_gobiz_to_agency_encrypt"}
+NOT_IN_GUIDE = "not covered by the CFT guide; check it in the portal first"
+
+
+def names_for(req: dict, rec=None) -> dict:
+    """Guide names, with the new names chosen in reconcile (second app, new workflow, new key) applied."""
+    n = dict(req["names"])
+    n.update(((rec or {}).get("decisions") or {}).get("names") or {})
+    return n
+
+
+def load_rec(run: Path):
+    p = run / "reconcile.json"
+    return load_json(p) if p.exists() else None
+
+
+def _norm(name) -> str:
+    return re.sub(r"\s+", "", str(name or "")).lower()
+
+
+def _app_id(end) -> str:
+    v = end.get("appId") if isinstance(end, dict) else None
+    return v if isinstance(v, str) and ULID.match(v) else None
+
+
+def _key_id(pc: dict, field: str):
+    v = (pc.get(field) or {}).get("keyId") if isinstance(pc.get(field), dict) else None
+    return v if isinstance(v, str) and ULID.match(v) else None
+
+
+def load_existing(run: Path):
+    """Reads saved by `cft_call.py read-app|read-workflow` (DIR/existing/*.json): ({app id: fields}, {workflow id: fields})."""
+    apps, wfs = {}, {}
+    folder = run / "existing"
+    for p in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+        d = load_json(p)
+        (apps if d.get("kind") == "app" else wfs if d.get("kind") == "workflow" else {})[d.get("id")] = d.get("fields") or {}
+    return apps, wfs
+
+
+def match_existing(n: dict, apps: dict, wfs: dict) -> dict:
+    """Which existing item plays which part. Names first (spaces and case ignored: `gobiz(nea)` = `gobiz (nea)`),
+    then the apps at both ends of a matched workflow, then workflows by their two apps."""
+    by_name = {_norm(f.get("appName")): i for i, f in apps.items()}
+    m = {"gobiz_app": by_name.get(_norm(n["gobiz_app"])), "agency_app": by_name.get(_norm(n["agency_app"]))}
+    for d in DIRS:
+        m[d] = next((i for i, f in wfs.items() if n[d] in (f.get("workflowName"), f.get("vanityId"))), None)
+    for d in DIRS:
+        f = wfs.get(m[d]) or {}
+        m["gobiz_app"] = m["gobiz_app"] or _app_id(f.get(GOBIZ_END[d]))
+        m["agency_app"] = m["agency_app"] or _app_id(f.get(AGENCY_END[d]))
+    for d in DIRS:
+        if not m[d] and m["gobiz_app"] and m["agency_app"]:
+            m[d] = next((i for i, f in wfs.items() if i not in m.values()
+                         and _app_id(f.get(GOBIZ_END[d])) == m["gobiz_app"]
+                         and _app_id(f.get(AGENCY_END[d])) == m["agency_app"]), None)
+    return m
+
+
+def workflow_name(req: dict, d: str, slug: str):
+    """Guide Step 7 name for `slug` (8-24 characters), `stg` when the env label makes it too long; None when none fits."""
+    labels = [req["env_label"]] + (["stg"] if req["env"] == "staging" and req["env_label"] != "stg" else [])
+    for label in labels:
+        name = f"gobiz-to-{slug}-{label}" if d == "gobiz_to_agency" else f"{slug}-to-gobiz-{label}"
+        if MIN_ID_LEN <= len(name) <= MAX_ID_LEN:
+            return name
+    return None
+
+
+def suggest_workflow(req: dict, d: str, tag: str):
+    """A free workflow name (8-24 characters) for a second workflow of this direction; None when none fits."""
+    return workflow_name(req, d, f"{req['names']['slug']}-{tag}")
+
+
+def slots(env: str, what: str) -> str:
+    q = QUOTA.get(env, {}).get(what)
+    return f"Uses 1 of the {q} {what} slots in the {env} project" if q else f"Uses 1 {what} slot of the project quota"
+
+
+def option(key, label, effects, recommended=False) -> dict:
+    return {"key": key, "label": label, "side_effects": effects, "recommended": recommended}
+
+
+def repo_check(repo: Path, ref: str, req: dict, n: dict, gobiz_id) -> dict:
+    """Job settings already in the monorepo (names and presence only; no value is read out except the SFTP
+    username, which is the GoBiz application ID)."""
+    code, (yml, hcl) = req["agency"]["code"], JOB_ENV[req["env"]]
+    v = job_vars(code)
+    out = {"path": str(repo), "ref": ref or "working tree", "jobs": {}}
+
+    def read(rel):
+        if ref:
+            r = subprocess.run(["git", "-C", str(repo), "show", f"{ref}:{rel}"], capture_output=True, text=True, timeout=30)
+            return r.stdout if r.returncode == 0 else None
+        p = repo / rel
+        return p.read_text() if p.is_file() else None
+
+    for d in DIRS:
+        job = DIR_JOB[d]
+        y, h = read(f"{JOB_ROOT}/{JOBS[job]}/src/main/resources/{yml}"), read(f"{JOB_ROOT}/{JOBS[job]}/{hcl}")
+        info = {"yml_found": y is not None, "hcl_found": h is not None, "agency_block": False, "folders": [],
+                "vars": {}, "username_is_gobiz_app": None}
+        if y:
+            lines = y.splitlines()
+            start = next((i for i, ln in enumerate(lines) if re.fullmatch(rf"\s+{code}:\s*", ln)), None)
+            if start is not None:
+                info["agency_block"] = True
+                indent = len(lines[start]) - len(lines[start].lstrip())
+                fold = child = None                       # indent of upload-/download-folders, of its children
+                for ln in lines[start + 1:]:
+                    if not ln.strip() or ln.lstrip().startswith("#"):
+                        continue
+                    ind, key = len(ln) - len(ln.lstrip()), ln.strip().split(":", 1)[0]
+                    if ind <= indent:
+                        break
+                    if key in ("upload-folders", "download-folders"):
+                        fold, child = ind, None
+                    elif fold is not None and ind <= fold:
+                        fold = None
+                    elif fold is not None and (child is None or ind == child):
+                        child = ind
+                        info["folders"].append(key)
+        if h:
+            pgp = "send_pgp" if job == "send" else "receive_pgp"
+            for key in ("user", "password", "private_key", pgp):
+                info["vars"][v[key]] = bool(re.search(rf"^\s*{v[key]}\s*=", h, re.M))
+            u = re.search(rf'^\s*{v["user"]}\s*=\s*"([0-9A-Z]{{26}})"', h, re.M)
+            info["username_is_gobiz_app"] = (u.group(1) == gobiz_id) if (u and gobiz_id) else None
+        out["jobs"][job] = info
+    return out
+
+
+def reconcile_run(req: dict, ids: dict, apps: dict, wfs: dict, prev: dict, answers: dict, sets: dict, repo=None) -> dict:
+    n0, env = req["names"], req["env"]
+    answers = {k: v for k, v in {**(prev.get("answers") or {}), **answers}.items() if v}
+    sets = {**(prev.get("sets") or {}), **sets}
+    m = match_existing(n0, apps, wfs)
+    rows, kinds, questions, warnings, checks, pending = [], [], [], [], [], []
+    records, names, edits, deacts, stopped = {}, {}, [], [], None
+
+    def ask(qid, text, opts):
+        a = answers.get(qid)
+        keys = [o["key"] for o in opts]
+        if a and a not in keys:
+            raise Problems([f"--answer {qid}={a}: options are {', '.join(keys)}"])
+        questions.append({"id": qid, "ask": text, "options": opts, "answer": a})
+        if not a:
+            pending.append(qid)
+        return a
+
+    def label(i, f):
+        return f"`{f.get('appName') or f.get('workflowName') or i}` (`{i}`)"
+
+    # GoBiz application: one per agency (guide Step 3), always reused when it exists
+    gid, g = m["gobiz_app"], apps.get(m["gobiz_app"]) if m["gobiz_app"] else None
+    if gid:
+        records[f"app:{n0['gobiz_app']}"] = gid
+        have = f"{label(gid, g)} {g.get('appType')}, {g.get('appZone')}" if g else f"`{gid}` (not read)"
+        rows.append(["GoBiz app", "SFTP Client, Internet", have, "✅ reuse"])
+        if g and (g.get("appType"), g.get("appZone")) != ("SFTP Client", "Internet"):
+            warnings.append(f"The GoBiz app {label(gid, g)} is {g.get('appType')}, {g.get('appZone')}; the guide "
+                            "(Step 3) makes it SFTP Client, Internet — check it is the right app")
+        have_key = " ".join(str(g.get("sftpClientSSH") or "").split()[:2]) if g else ""
+        if have_key and req.get("gobiz_ssh_public_key") and have_key != req["gobiz_ssh_public_key"]:
+            warnings.append(f"The GoBiz SSH key given to `check` is not the key on {label(gid, g)}: the jobs and the "
+                            "Step 8 test use the existing key, so the new pair is not needed — delete it (both copies) "
+                            "unless you mean to rotate the key in the portal")
+    else:
+        rows.append(["GoBiz app", "SFTP Client, Internet", "not given", "create (Step 3)"])
+
+    # Agency application: one per team (guide Step 4). When the existing one is another protocol or zone, the agency
+    # either replaces its channel (a person edits the app in the portal; same ID, so workflows and jobs stay) or keeps
+    # both: the second channel is named like a team, <agency>[-<team>]-<protocol>, with its own workflows.
+    aid, a = m["agency_app"], apps.get(m["agency_app"]) if m["agency_app"] else None
+    want = (req["app_type"], req["zone"])
+    mode, app_edit, chan = None, None, None      # mode: "replace" | "parallel"; chan: second channel {name, id}
+    if not aid:
+        rows.append(["Agency app", f"{want[0]}, {want[1]}", "not given",
+                     f"create (Step {'4.1' if req['protocol'] == 'SFTP' else '4.2'})"])
+    elif a is None:
+        pending.append(f"read-app {aid}")
+        rows.append(["Agency app", f"{want[0]}, {want[1]}", f"`{aid}` (not read)", "❓ read it first"])
+    elif (a.get("appType"), a.get("appZone")) == want:
+        records[f"app:{n0['agency_app']}"] = aid
+        rows.append(["Agency app", f"{want[0]}, {want[1]}", f"{label(aid, a)} {a.get('appType')}, {a.get('appZone')}", "✅ reuse"])
+    else:
+        have = (a.get("appType"), a.get("appZone"))
+        changes = ([f"type {have[0]} → {want[0]}"] if have[0] != want[0] else []) + \
+                  ([f"zone {have[1]} → {want[1]}"] if have[1] != want[1] else [])
+        if have[0] != want[0]:
+            kinds.append(f"protocol switch {have[0].split()[0]} → {want[0].split()[0]}")
+        if have[1] != want[1]:
+            kinds.append(f"zone change {have[1]} → {want[1]}")
+        chan_name = sets.get("agency_app") or f"{n0['slug']}-{req['protocol'].lower()}"
+        cid = next((i for i, f in apps.items() if i != aid and _norm(f.get("appName")) == _norm(chan_name)), None)
+        c = apps.get(cid) if cid else None
+        old_row = ["Agency app (old channel)", "—", f"{label(aid, a)} {have[0]}, {have[1]}", "keep as is"]
+        if c and (c.get("appType"), c.get("appZone")) == want:            # second channel already in CFT
+            mode, chan = "parallel", {"name": chan_name, "id": cid}
+            names["agency_app"] = chan_name
+            records[f"app:{chan_name}"] = cid
+            kinds.append(f"second channel already in CFT: {label(cid, c)}")
+            rows += [old_row, ["Agency app", f"{want[0]}, {want[1]}", f"{label(cid, c)} {c.get('appType')}, "
+                               f"{c.get('appZone')}", "✅ reuse (second channel)"]]
+        else:
+            old_proto = have[0].split()[0]
+            g2a_on = req["directions"]["gobiz_to_agency"]["enabled"]
+            wf_new = [workflow_name(req, d, chan_name) or f"<{d}: over {MAX_ID_LEN} characters, --set {d}=NAME>"
+                      for d in DIRS if req["directions"][d]["enabled"]]
+            creds = (f"The agency needs new {want[0]} credentials: " + (
+                "client ID + client secret (guide Step 4.2)" if req["protocol"] == "HTTPS" else
+                "SFTP username + password, and the agency's SSH key from the form (guide Step 4.1)")
+                + "; hand them over in a password-protected zip (Step 10)")
+            ans = ask("agency_app",
+                      f"{label(aid, a)} is {have[0]}, {have[1]}; the form asks for {want[0]}, {want[1]}. Does the "
+                      f"agency replace its {old_proto} channel, or keep both? Ask the agency if it is not clear. The "
+                      "Admin API cannot change or delete an application.",
+                      [option("replace", f"Replace: the agency moves to {want[0]} — you edit {label(aid, a)} in the "
+                              f"CFT portal ({'; '.join(changes)})", [
+                          "The Admin API has no update: a person makes this change in the portal (changing an "
+                          f"application's type or zone is {NOT_IN_GUIDE})",
+                          "Same application ID: the workflows and the job settings stay; no application slot used",
+                          f"From the edit on, the agency's {old_proto} connection stops for every workflow of "
+                          f"{label(aid, a)}: agree the switch date and time with the agency first", creds]),
+                       option("parallel", f"Keep both: add a second channel — a new {want[0]} app `{chan_name}` in "
+                              f"{want[1]} with its own workflows (🤖 after your portal check); {label(aid, a)} stays", [
+                          slots(env, "application") + f", plus 1 workflow slot per direction ({', '.join(wf_new)})",
+                          f"Named like a team of the agency: `{chan_name}`, workflows {', '.join(f'`{w}`' for w in wf_new)}"
+                          + (f", webhook `{chan_name}-{env}-webhook`" if req["webhook"]["wanted"] else "")
+                          + f"; the GoBiz app `{n0['gobiz_app']}` and the existing keys are reused (change the name "
+                          "with --set agency_app=NAME)",
+                          f"{label(aid, a)} and its workflows keep working as they are",
+                          *([f"The send job copies every {req['agency']['code']} file into every folder under "
+                             f"{req['agency']['code']}: the agency then gets each file on both channels — confirm "
+                             "that with the agency"] if g2a_on else []),
+                          "Step 9: add the new folder(s) next to the old ones in the job settings (merge request "
+                          "and deploy)",
+                          f"CFT shows the new app's one-time secret once; the run encrypts it into "
+                          f"secrets.enc.json. {creds}"]),
+                       option("keep", f"Keep {label(aid, a)} as {have[0]}, {have[1]}: the form is wrong", [
+                           "Nothing changes in CFT", "Ask the agency to confirm the protocol and zone and send the "
+                           "form again; the run stops here"])])
+            if ans == "replace":
+                mode = "replace"
+                app_edit = {"app": label(aid, a), "id": aid, "changes": changes, "old": old_proto}
+                records[f"app:{n0['agency_app']}"] = aid
+            elif ans == "parallel":
+                mode, chan = "parallel", {"name": chan_name, "id": None}
+                names["agency_app"] = chan_name
+            elif ans == "keep":
+                stopped = f"agency app kept as {have[0]}, {have[1]}: confirm the protocol and zone with the agency"
+            if ans == "parallel":
+                rows += [old_row, ["Agency app", f"{want[0]}, {want[1]}", "—", f"create `{chan_name}` (second channel)"]]
+            else:
+                rows.append(["Agency app", f"{want[0]}, {want[1]}", f"{label(aid, a)} {have[0]}, {have[1]}",
+                             {"replace": "edit in the portal (replace)", "keep": "keep — run stopped"}.get(
+                                 ans, "❓ question `agency_app`")])
+        if mode == "parallel" and req["webhook"]["wanted"]:
+            names["webhook_agency"] = f"{chan_name}-{env}-webhook"
+    upstream_open = bool(pending)
+
+    def agency_key(wid, w, k2, enc_name, new_key, tag, effects):
+        """KEY 2 holds the agency's own public key (guide Step 5a): the form's key is the same → reuse, else a new key."""
+        known = (ids["items"].get(f"key:{enc_name}") or {}).get("id")
+        kid = req.get("agency_pgp_key_id")
+        new_key = sets.get("agency_key") or new_key
+        form_key = (f"The form's PGP key has key ID `{kid}`. Open key `{k2}` in the portal (Keys): do its tags "
+                    "include that key ID?" if kid else
+                    f"The form's PGP key ID could not be read. Open key `{k2}` in the portal (Keys): is it the same "
+                    "public key as the one in the form?")
+        ans = "same" if known == k2 else ask(
+            "agency_key", f"{label(wid, w)} encrypts files for the agency with CFT key `{k2}`. {form_key}",
+            [option("same", f"Yes — same key: reuse `{k2}`", ["Nothing changes for the agency's decryption"]),
+             option("new", f"No — the agency sent a new key: add it as `{new_key}`", [
+                 f"A person creates the key in the portal (Keys, Receiver, PGP, tags `{tag}` + `{kid or '<key ID>'}`) "
+                 "and records its ID (change the name with --set agency_key=NAME)", *effects])])
+        if ans == "same":
+            records[f"key:{enc_name}"] = k2
+        elif ans == "new":
+            names["key_gobiz_to_agency_encrypt"] = new_key
+            names["key_tag_gobiz_to_slug"] = tag
+        return ans, new_key
+
+    def harvest_keys(d, pc):
+        """GoBiz keys are one per agency (guide Step 5): KEY 1 (GoBiz to agency), KEY 3 + KEY 4 (agency to GoBiz)."""
+        dec_key, enc_key = (("key_gobiz_to_agency_decrypt", "key_gobiz_to_agency_encrypt") if d == "gobiz_to_agency"
+                            else ("key_agency_to_gobiz_decrypt", "key_agency_to_gobiz_encrypt"))
+        if _key_id(pc, "senderDecrypt"):
+            records[f"key:{n0[dec_key]}"] = _key_id(pc, "senderDecrypt")
+        if d == "agency_to_gobiz" and _key_id(pc, "receiverEncrypt"):
+            records[f"key:{n0[enc_key]}"] = _key_id(pc, "receiverEncrypt")      # KEY 4 is GoBiz's own key: reuse
+        return _key_id(pc, "receiverEncrypt") if d == "gobiz_to_agency" else None   # KEY 2: the agency's key
+
+    # Workflows, one per direction
+    for d in DIRS:
+        wd, name = req["directions"][d], n0[d]
+        wid = m[d]
+        w = wfs.get(wid) if wid else None
+        job = f"{DIR_JOB[d]} job ({JOBS[DIR_JOB[d]]})"
+        want_txt = (("PGP" if wd["encrypted"] else "no encryption") if wd["enabled"] else "not requested")
+        if mode == "parallel":
+            # Second channel: the old app's workflows stay as they are; this channel gets its own workflows
+            if wid and w is None:
+                pending.append(f"read-workflow {wid}")
+                rows.append([f"Workflow {DIR_LABEL[d]} (old channel)", "—", f"`{wid}` (not read)", "❓ read it first"])
+                continue
+            k2 = None
+            if w:
+                pc = w.get("policyConfig") or {}
+                if wd["enabled"] and wd["encrypted"]:
+                    k2 = harvest_keys(d, pc)
+                rows.append([f"Workflow {DIR_LABEL[d]} (old channel)", "—", f"{label(wid, w)} {w.get('status')}",
+                             "keep as is (old channel)"])
+            if not wd["enabled"]:
+                continue
+            new_wf = sets.get(d) or workflow_name(req, d, chan["name"])
+            if not new_wf:
+                raise Problems([f"{d}: no workflow name for `{chan['name']}` fits {MIN_ID_LEN}-{MAX_ID_LEN} characters; "
+                                f"choose one with --set {d}=NAME"])
+            names[d] = new_wf
+            nid = next((i for i, f in wfs.items() if new_wf in (f.get("workflowName"), f.get("vanityId"))
+                        or (chan["id"] and _app_id(f.get(AGENCY_END[d])) == chan["id"]
+                            and _app_id(f.get(GOBIZ_END[d])) == gid)), None)
+            if nid:
+                records[f"workflow:{new_wf}"] = nid
+                rows.append([f"Workflow {DIR_LABEL[d]}", want_txt, label(nid, wfs[nid]), "✅ reuse (second channel)"])
+                continue
+            if k2:
+                ans, _ = agency_key(wid, w, k2, n0["key_gobiz_to_agency_encrypt"],
+                                    f"cft-uses-this-key-to-encrypt-files-from-gobiz-via-cft-to-{chan['name']}",
+                                    f"gobiz-to-{chan['name']}",
+                                    [f"Only the new workflow `{new_wf}` uses the new key; the old channel keeps "
+                                     f"`{k2}`"])
+                if not ans:
+                    rows.append([f"Workflow {DIR_LABEL[d]}", want_txt, "—", "❓ after question `agency_key`"])
+                    continue
+            elif d == "gobiz_to_agency" and wd["encrypted"]:     # no key to reuse: KEY 2 named for the channel
+                names["key_gobiz_to_agency_encrypt"] = f"cft-uses-this-key-to-encrypt-files-from-gobiz-via-cft-to-{chan['name']}"
+                names["key_tag_gobiz_to_slug"] = f"gobiz-to-{chan['name']}"
+            rows.append([f"Workflow {DIR_LABEL[d]}", want_txt, "—", f"create `{new_wf}` (Step 7, second channel)"])
+            continue
+        if not wid:
+            if wd["enabled"]:
+                rows.append([f"Workflow {DIR_LABEL[d]}", want_txt, "not given", f"create `{name}` (Step 7)"])
+                if aid:
+                    kinds.append(f"new direction {DIR_LABEL[d]}")
+            continue
+        if w is None:
+            pending.append(f"read-workflow {wid}")
+            rows.append([f"Workflow {DIR_LABEL[d]}", want_txt, f"`{wid}` (not read)", "❓ read it first"])
+            continue
+        wname = w.get("workflowName") or name
+        if not wd["enabled"]:
+            kinds.append(f"direction no longer requested: {DIR_LABEL[d]}")
+            ans = ask(f"{d}_dropped",
+                      f"{label(wid, w)} exists ({DIR_LABEL[d]}), but the form no longer asks for this direction. What "
+                      "should happen to it?",
+                      [option("keep", f"Leave {label(wid, w)} as it is", [
+                          f"The {job} keeps its `{wname}` folder; nothing changes",
+                          "Ask the agency whether they still use this direction"], recommended=True),
+                       option("deactivate", f"Deactivate {label(wid, w)} in the portal", [
+                           "A person does it in the portal (the API cannot change or delete workflows)",
+                           f"Remove the `{wname}` folder from the {job} settings (Step 9): merge request and deploy",
+                           f"Files {DIR_LABEL[d]} stop from then on"])])
+            if ans == "deactivate":
+                deacts.append({"workflow": wname, "id": wid, "job": job})
+            rows.append([f"Workflow {DIR_LABEL[d]}", want_txt, f"{label(wid, w)} {w.get('status')}",
+                         {"keep": "keep as is", "deactivate": "deactivate (portal)"}.get(ans, f"❓ question `{d}_dropped`")])
+            continue
+        if stopped or upstream_open:
+            rows.append([f"Workflow {DIR_LABEL[d]}", want_txt, f"{label(wid, w)} {w.get('status')}",
+                         "— run stopped" if stopped else "❓ after the questions above"])
+            continue
+
+        pc = w.get("policyConfig") or {}
+        have_enc = bool(pc.get("senderDecrypt") or pc.get("receiverEncrypt"))
+        diffs, fixes = [], []
+        if w.get("status") and w["status"] != "Active":
+            diffs.append(f"its status is {w['status']}")
+            fixes.append("set it Active")
+            kinds.append(f"workflow inactive: {wname}")
+        gend = _app_id(w.get(GOBIZ_END[d]))
+        if gid and gend and gend != gid:
+            warnings.append(f"{label(wid, w)}: its {END_LABEL[GOBIZ_END[d]]} `{gend}` is not the GoBiz app `{gid}`")
+        if wd["encrypted"] and not have_enc:
+            diffs.append("it is not encrypted; the form asks for PGP encryption")
+            fixes.append("add the PGP keys (guide Step 5 names)")
+            kinds.append(f"encryption added: {DIR_LABEL[d]}")
+        elif not wd["encrypted"] and have_enc:
+            diffs.append("it is encrypted; the form says no encryption")
+            fixes.append("remove the PGP keys")
+            kinds.append(f"encryption removed: {DIR_LABEL[d]}")
+        elif have_enc:
+            k2 = harvest_keys(d, pc)
+            if k2:
+                kid = req.get("agency_pgp_key_id")
+                ans, new_key = agency_key(
+                    wid, w, k2, n0["key_gobiz_to_agency_encrypt"],
+                    f"{n0['key_gobiz_to_agency_encrypt']}-{(kid or 'new')[-8:].lower()}", n0["key_tag_gobiz_to_slug"],
+                    ["The old key name is taken, so the new one gets a suffix",
+                     "From the switch on, files are encrypted with the new key: the agency must decrypt with the "
+                     "new private key — agree the switch time with them",
+                     "Keep the old key until the agency confirms the new one works"])
+                if ans == "new":
+                    diffs.append("the agency sent a new PGP key")
+                    fixes.append(f"receiver encrypt key → `{new_key}`")
+                    kinds.append("PGP key rotation")
+                elif not ans:
+                    rows.append([f"Workflow {DIR_LABEL[d]}", want_txt, f"{label(wid, w)} {w.get('status')}",
+                                 "❓ after question `agency_key`"])
+                    continue
+        desired = workflow_step(req, names_for(req, {"decisions": {"names": names}}), d)["body"]
+        dpc = desired.get("policyConfig", {})
+        for f in ("allowedFileExt", "allowedFileSize"):
+            if f in dpc and pc.get(f) != dpc[f]:
+                diffs.append(f"{f} is {pc.get(f) or 'not set'}; the guide sets {dpc[f]}")
+                fixes.append(f"{f} → {dpc[f]}")
+        have_hooks, want_hooks = w.get("webhooks") or [], desired["webhooks"]
+        if len(have_hooks) < len(want_hooks):
+            diffs.append(f"it has {len(have_hooks)} webhook(s); the plan has {len(want_hooks)}")
+            fixes.append("webhooks as in guide Step 7a (add the missing ones): " + ", ".join(
+                f"`{h['webhookId']['$ref'].split(':', 1)[1]}` ({', '.join(h['eventSubs'])})" for h in want_hooks))
+            kinds.append(f"webhook change: {DIR_LABEL[d]}")
+        if req["webhook"]["wanted"]:
+            checks.append(f"In {label(wid, w)}, check the agency webhook points to `{req['webhook']['url']}` (the "
+                          "form's URL); if not, follow the guide's 'Updating agency's webhook'")
+        if not diffs:
+            records[f"workflow:{name}"] = wid
+            rows.append([f"Workflow {DIR_LABEL[d]}", want_txt, f"{label(wid, w)} {w.get('status')}", "✅ reuse"])
+            continue
+        new_wf = sets.get(d) or suggest_workflow(req, d, "v2")
+        timing = ([f"Do it at the switch time agreed with the agency, together with the application edit ({mode})"]
+                  if mode == "replace" else [])
+        opts = [option("edit", f"Edit {label(wid, w)} in the portal: {'; '.join(fixes)}", [
+                    f"Folder `{wname}` stays, so the {job} settings and the deployed job stay as they are",
+                    "The Admin API cannot update workflows: a person edits it (the guide's 'Updating agency's "
+                    "webhook' shows the Edit flow)", *timing], recommended=True)]
+        if new_wf:
+            opts.append(option("new", f"Create a new workflow `{new_wf}` (🤖 after your portal check)", [
+                slots(env, "workflow"),
+                f"New folder: the {job} settings change from `{wname}` to `{new_wf}` (Step 9) — merge request and deploy",
+                f"{label(wid, w)} stays active until someone deactivates it in the portal; both run side by side, so "
+                "you can test before switching", "Change the name with --set "
+                f"{d}=NAME (8-24 characters)"]))
+        opts.append(option("keep", f"Leave {label(wid, w)} as it is", [
+            "The differences stay: " + "; ".join(diffs)]))
+        ans = ask(d, f"{label(wid, w)} differs from the form: " + "; ".join(diffs) + ". How should it change?", opts)
+        if ans in ("edit", "keep"):
+            records[f"workflow:{name}"] = wid
+        if ans == "edit":
+            edits.append({"workflow": wname, "id": wid, "fixes": fixes, "direction": d})
+        elif ans == "new":
+            names[d] = new_wf
+        rows.append([f"Workflow {DIR_LABEL[d]}", want_txt, f"{label(wid, w)} {w.get('status')}",
+                     {"edit": "edit in the portal", "new": f"create `{new_wf}`", "keep": "keep as is"}.get(
+                         ans, f"❓ question `{d}`")])
+
+    for i, f in list(apps.items()) + list(wfs.items()):
+        if i not in m.values() and i not in records.values():
+            rows.append(["Other", "—", label(i, f), "not part of this form; left as is"])
+    for k in names:
+        if k in ("gobiz_to_agency", "agency_to_gobiz") and not MIN_ID_LEN <= len(names[k]) <= MAX_ID_LEN:
+            raise Problems([f"--set {k}={names[k]}: workflow names are {MIN_ID_LEN}-{MAX_ID_LEN} characters"])
+
+    anything = bool(gid or aid or any(m[d] for d in DIRS))
+    change = ("new-agency" if not anything else
+              "new-team" if not aid and not any(m[d] for d in DIRS) and req["team"] else
+              "update" if kinds or not aid else "already-onboarded")
+    if anything and not aid and change == "update":
+        kinds.append("new agency application")
+    rec = {"schema": SCHEMA, "env": env, "at": now_utc(), "answers": answers, "sets": sets, "match": m,
+           "change_type": change, "kinds": kinds, "rows": rows, "questions": questions, "pending": pending,
+           "decisions": {"names": names, "records": records, "edits": edits, "deactivate": deacts, "stopped": stopped,
+                         "channel": mode, "app_edit": app_edit, "old_app": label(aid, a) if mode else None},
+           "warnings": warnings, "checks": checks}
+    if repo:
+        rec["repo"] = repo_check(Path(repo[0]), repo[1], req, names_for(req, rec), gid)
+    rec["next"] = next_steps(req, rec)
+    stale = sorted(set(answers) - {q["id"] for q in questions})
+    rec["stale_answers"] = stale
+    return rec
+
+
+def next_steps(req: dict, rec: dict) -> list:
+    """What to do next, in order, for the decisions so far."""
+    dec, n = rec["decisions"], names_for(req, rec)
+    out = []
+    if rec["pending"]:
+        out.append("Answer the open question(s): " + ", ".join(f"`{p}`" for p in rec["pending"]))
+    if dec["stopped"]:
+        return out + [f"Stopped: {dec['stopped']}; nothing else to do until then"]
+    channel, code = dec.get("channel"), req["agency"]["code"]
+    if channel == "replace":
+        e = dec["app_edit"]
+        out.append(f"Agree the switch date and time with the agency: their {e['old']} connection stops the moment "
+                   f"{e['app']} is edited")
+        out.append(f"Portal (you, at that time): edit application {e['app']}: {'; '.join(e['changes'])} (the Admin API "
+                   "cannot update applications)")
+    elif "PGP key rotation" in rec["kinds"]:
+        out.append("Agree a switch time with the agency: the change takes effect the moment the workflow is edited")
+    if channel == "parallel":
+        if req["directions"]["gobiz_to_agency"]["enabled"]:
+            out.append(f"Confirm with the agency that it keeps both channels: the send job copies every {code} file "
+                       f"into every folder under {code}, so each file arrives on both")
+        if f"app:{n['agency_app']}" not in dec["records"]:
+            out.append(f"Create the second-channel app `{n['agency_app']}` (🤖, after your portal check); "
+                       f"{dec['old_app']} stays as it is")
+    if "key_gobiz_to_agency_encrypt" in dec["names"]:
+        out.append(f"Portal: create the key `{n['key_gobiz_to_agency_encrypt']}` with the form's PGP key and record its ID")
+    if req["webhook"]["wanted"]:
+        out.append(f"Portal: make sure the agency webhook `{n['webhook_agency']}` exists with the form's URL; record its ID")
+    for e in dec["edits"]:
+        out.append(f"Portal: edit workflow `{e['workflow']}`: " + "; ".join(e["fixes"]))
+    for d in DIRS:
+        if d in dec["names"] and f"workflow:{n[d]}" not in dec["records"]:
+            out.append(f"Create the new workflow `{n[d]}` (🤖, after your portal check)")
+    for x in dec["deactivate"]:
+        out.append(f"Portal: deactivate `{x['workflow']}`, then remove its folder from the {x['job']} settings")
+    out.append("Step 8: test a file transfer for each direction on the new setup with the agency")
+    repo = rec.get("repo", {}).get("jobs", {})
+    for d in DIRS:
+        if not req["directions"][d]["enabled"]:
+            continue
+        job, info = DIR_JOB[d], repo.get(DIR_JOB[d])
+        if info and info["agency_block"] and n[d] in info["folders"]:
+            out.append(f"Step 9: the {job} job already has `{n[d]}` in the repo ({rec['repo']['ref']}): no change")
+        elif d in dec["names"] and channel == "parallel":
+            out.append(f"Step 9: add `{n[d]}` under {code} in the {job} job settings next to the old channel's "
+                       "folder(s), which stay (merge request + deploy)")
+        elif d in dec["names"]:
+            out.append(f"Step 9: change the {job} job folder to `{n[d]}` (merge request + deploy)")
+        elif info:
+            out.append(f"Step 9: add `{n[d]}` to the {job} job settings (cft_onboard.py config) and open the merge request")
+        else:
+            out.append(f"Step 9: check the {job} job settings for `{n[d]}` (run reconcile with --repo to check)")
+    if channel == "replace" or (channel == "parallel" and f"app:{n['agency_app']}" not in dec["records"]):
+        out.append(f"Step 10: hand the new {req['app_type']} credentials to the agency (password-protected zip)")
+    for w in rec["warnings"]:
+        if "SSH key given to `check`" in w:
+            out.append("Delete the unused GoBiz SSH key pair made for this run (both copies)")
+    return out
+
+
+def reconcile_markdown(req: dict, rec: dict) -> str:
+    lines = [f"# CFT existing setup vs form: {req['agency']['name']} ({req['agency']['code']}) on {req['env']}", "",
+             f"**Change type: {rec['change_type']}**" + (f" — {', '.join(rec['kinds'])}" if rec["kinds"] else ""), "",
+             "## What CFT has vs what the form asks", "", "| Item | Form asks | In CFT | Verdict |", "|---|---|---|---|"]
+    lines += [f"| {' | '.join(r)} |" for r in rec["rows"]]
+    if rec["questions"]:
+        lines += ["", "## Questions", "",
+                  "Answer with `cft_onboard.py reconcile <run> --answer ID=OPTION`; follow-up questions may appear."]
+        for q in rec["questions"]:
+            lines += ["", f"### `{q['id']}`" + (f" — answered: **{q['answer']}**" if q["answer"] else " — open"), "",
+                      q["ask"], "", "| Option | What happens | Side effects |", "|---|---|---|"]
+            for o in q["options"]:
+                lines.append(f"| **{o['key']}**{' (recommended)' if o['recommended'] else ''} | {o['label']} | "
+                             + "<br>".join(f"• {e}" for e in o["side_effects"]) + " |")
+    for title, items in (("Warnings", rec["warnings"]), ("Checks for a person", rec["checks"])):
+        if items:
+            lines += ["", f"## {title}", ""] + [f"- {x}" for x in items]
+    if rec.get("repo"):
+        lines += ["", f"## Job settings in the repo ({rec['repo']['ref']})", "", "| Job | Agency block | Folders | "
+                  "Terragrunt variables | Username = GoBiz app |", "|---|---|---|---|---|"]
+        for job, info in rec["repo"]["jobs"].items():
+            vars_ = ", ".join(f"{k} {'✅' if ok else '❌'}" for k, ok in info["vars"].items()) or "file not found"
+            same = {True: "✅", False: "❌", None: "—"}[info["username_is_gobiz_app"]]
+            lines.append(f"| {job} | {'✅' if info['agency_block'] else '❌'} | {', '.join(info['folders']) or '—'} | "
+                         f"{vars_} | {same} |")
+    lines += ["", "## Suggested next steps", ""] + [f"{i}. {s}" for i, s in enumerate(rec["next"], 1)]
+    return "\n".join(lines) + "\n"
+
+
+def cmd_reconcile(a):
+    run = Path(a.run)
+    req, _, ids = run_files(run)
+    apps, wfs = load_existing(run)
+    if not apps and not wfs:
+        die(f"nothing in {run / 'existing'}: read each existing item first (cft_call.py read-app ID / read-workflow ID)")
+    pairs = {}
+    for flag, raw in [("--answer", x) for x in a.answer] + [("--set", x) for x in a.set]:
+        if "=" not in raw:
+            die(f"{flag} {raw!r}: use KEY=VALUE", 2)
+        k, v = raw.split("=", 1)
+        if flag == "--set" and k not in SETTABLE:
+            die(f"--set {k}: one of {', '.join(SETTABLE)}", 2)
+        pairs.setdefault(flag, {})[k.strip()] = v.strip()
+    prev = load_rec(run) or {}
+    try:
+        rec = reconcile_run(req, ids, apps, wfs, prev, pairs.get("--answer", {}), pairs.get("--set", {}),
+                            (a.repo, a.repo_ref) if a.repo else None)
+        for own, ident in rec["decisions"]["records"].items():
+            put_id(ids, own, ident, "existing")
+    except Problems as e:
+        for item in e.items:
+            print(item, file=sys.stderr)
+        sys.exit(2)
+    (run / "ids.json").write_text(json.dumps(ids, indent=2) + "\n")
+    (run / "reconcile.json").write_text(json.dumps(rec, indent=2) + "\n")
+    (run / "reconcile.md").write_text(reconcile_markdown(req, rec))
+    plan = build_plan(req, rec)
+    (run / "run-plan.json").write_text(json.dumps(plan, indent=2) + "\n")
+    (run / "run-plan.md").write_text(plan_markdown(req, plan, ids, rec))
+    print(f"OK: {rec['change_type']}" + (f" ({', '.join(rec['kinds'])})" if rec["kinds"] else "")
+          + f" -> {run / 'reconcile.md'}; plan updated")
+    print(f"open questions: {', '.join(rec['pending'])}" if rec["pending"] else "no open questions")
+    for s in rec["stale_answers"]:
+        print(f"note: answer {s} no longer applies (an earlier answer changed)")
 
 
 # ---------------------------------------------------------------- config (ready-to-paste job settings, guide Step 9)
@@ -712,9 +1448,10 @@ def receive_block(code: str, folder: str, encrypted: bool, v: dict) -> list:
             "            passphrase:"]
 
 
-def config_files(req, ids) -> tuple:
+def config_files(req, ids, rec=None) -> tuple:
     """Return ({file name: text}, [missing items]) for the directions in the request."""
-    code, env, n = req["agency"]["code"], req["env"], req["names"]
+    code, env, n = req["agency"]["code"], req["env"], names_for(req, rec)
+    have = ((rec or {}).get("decisions") or {}).get("records") or {}
     yml, hcl = JOB_ENV[env]
     v = job_vars(code)
     gobiz = ids["items"].get(f"app:{n['gobiz_app']}", {}).get("id")
@@ -729,10 +1466,18 @@ def config_files(req, ids) -> tuple:
             continue
         folder = n[direction]
         path = f"{JOB_ROOT}/{JOBS[job]}/src/main/resources/{yml}"
-        head = [f"# {path}", f"# Paste under `{parent}:`. If {code} is already there (another team), add only the "
-                f"folder line(s) under its {'upload' if job == 'send' else 'download'}-folders."]
+        head = [f"# {path}", f"# Paste under `{parent}:`. If {code} is already there (another team or channel), add "
+                f"only the folder line(s) under its {'upload' if job == 'send' else 'download'}-folders."]
+        if job == "send":
+            head.append(f"# Every folder under {code} gets every file the send job sends for {code} (no routing by "
+                        "licence or team): a new folder here receives all of them")
+        if ((rec or {}).get("decisions") or {}).get("channel") == "parallel" and f"workflow:{folder}" not in have:
+            head.append(f"# Second channel: add `{folder}` next to the old channel's folder(s) under {code}; keep those")
         if len(folder) > MAX_ID_LEN:
             head.append(f"# WARNING: folder {folder} is {len(folder)} characters; CFT allows {MAX_ID_LEN}")
+        if f"workflow:{folder}" in have:
+            head.append(f"# `{folder}` is an existing CFT workflow (reconcile): if the repo already has this folder, "
+                        "nothing changes here")
         files[f"{job}-to-agency-job.application-{env}.yml.txt" if job == "send"
               else f"{job}-from-agency-job.application-{env}.yml.txt"] = "\n".join(
             head + block(code, folder, d["encrypted"], v)) + "\n"
@@ -749,7 +1494,7 @@ def config_files(req, ids) -> tuple:
 
 def cmd_config(a):
     req, _, ids = run_files(Path(a.run))
-    files, missing = config_files(req, ids)
+    files, missing = config_files(req, ids, load_rec(Path(a.run)))
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     for name, text in files.items():
@@ -776,7 +1521,7 @@ def read_calls(run: Path) -> list:
 
 def step_state(step, item) -> str:
     if item.get("id"):
-        return "✅ created" if item.get("source") != "manual" else "✅ recorded"
+        return {"manual": "✅ recorded", "existing": "✅ in CFT already"}.get(item.get("source"), "✅ created")
     if item.get("status") in (None, "") and step.get("blocked"):
         return "⛔ blocked: " + step["blocked"]
     return {None: "not run", "unknown": "⚠️ unknown outcome", "exists_in_cft": "⚠️ exists in CFT",
@@ -790,8 +1535,8 @@ def secret_var(own: str, field: str, n: dict) -> str:
     return "AGENCY_" + re.sub(r"[^A-Z0-9]+", "_", field.upper())   # handed to the agency (guide Step 10)
 
 
-def report_markdown(run: Path, req, plan, ids, calls, config_dir) -> str:
-    n, items = req["names"], ids["items"]
+def report_markdown(run: Path, req, plan, ids, calls, config_dir, recon=None) -> str:
+    n, items = names_for(req, recon), ids["items"]
     dirs = req["directions"]
     direction_text = ", ".join(
         f"{label} ({'encrypted' if dirs[k]['encrypted'] else 'not encrypted'})"
@@ -803,8 +1548,22 @@ def report_markdown(run: Path, req, plan, ids, calls, config_dir) -> str:
              f"| Team | {req['team'] or '—'} |", f"| Directions | {direction_text} |",
              f"| Agency webhook | {'yes' if req['webhook']['wanted'] else 'no'} |",
              f"| IP allow-list | {len(req['ip_allow_list']['entries'])} entr(ies)"
-             + (" — needed" if req["ip_allow_list"]["needed"] else "") + " |", "",
-             "## CFT calls", "", "| # | Create | Name | Result | CFT code | ID |", "|---|---|---|---|---|---|"]
+             + (" — needed" if req["ip_allow_list"]["needed"] else "") + " |", ""]
+    if recon:
+        dec = recon["decisions"]
+        lines += ["## Existing setup in CFT", "", f"- Change type: **{recon['change_type']}**"
+                  + (f" ({', '.join(recon['kinds'])})" if recon["kinds"] else "")]
+        lines += [f"- `{q['id']}`: " + (f"**{q['answer']}**" if q["answer"] else "open") for q in recon["questions"]]
+        if dec.get("channel") == "replace":
+            lines.append(f"- Channel: **replace** — portal edit of {dec['app_edit']['app']}: "
+                         + "; ".join(dec["app_edit"]["changes"]))
+        elif dec.get("channel") == "parallel":
+            lines.append(f"- Channel: **parallel** — second channel `{n['agency_app']}`; {dec['old_app']} stays")
+        lines += [f"- Portal edit: `{e['workflow']}` — {'; '.join(e['fixes'])}" for e in dec["edits"]]
+        lines += [f"- Deactivate: `{x['workflow']}`" for x in dec["deactivate"]]
+        lines += [f"- Stopped: {dec['stopped']}"] if dec.get("stopped") else []
+        lines += ["- Details: `reconcile.md`", ""]
+    lines += ["## CFT calls", "", "| # | Create | Name | Result | CFT code | ID |", "|---|---|---|---|---|---|"]
     for s in plan["steps"]:
         it = items.get(f"{s['kind']}:{s['name']}", {})
         lines.append(f"| {s['id']} | {s['kind']} | `{s['name']}` | {step_state(s, it)} | {it.get('code') or '—'} "
@@ -862,6 +1621,8 @@ def report_markdown(run: Path, req, plan, ids, calls, config_dir) -> str:
             nxt.append(f"`{s['name']}`: record {', '.join(f'`{w}`' for w in waits)} first" if waits
                        else f"Create `{s['name']}` (needs the developer's yes)")
     lines += [f"{i}. {t}" for i, t in enumerate(nxt, 1)] or ["1. All CFT calls done; finish the steps for a person"]
+    if recon:
+        lines += ["", "## Suggested next steps (reconcile)", ""] + [f"{i}. {t}" for i, t in enumerate(recon["next"], 1)]
     return "\n".join(lines) + "\n"
 
 
@@ -870,7 +1631,8 @@ def cmd_report(a):
     req, plan, ids = run_files(run)
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(report_markdown(run, req, plan, ids, read_calls(run), Path(a.config) if a.config else run / "job-config"))
+    out.write_text(report_markdown(run, req, plan, ids, read_calls(run), Path(a.config) if a.config else run / "job-config",
+                                   load_rec(run)))
     print(f"OK: report -> {out}")
 
 
@@ -902,6 +1664,16 @@ def main(argv=None):
     p.add_argument("--id", required=True)
     p.add_argument("--kind", choices=KINDS)
     p.set_defaults(fn=cmd_record)
+
+    p = sub.add_parser("reconcile", help="compare what is already in CFT (cft_call.py reads) with the form -> "
+                       "reconcile.json + reconcile.md, questions with side effects, next steps; updates the plan")
+    p.add_argument("run")
+    p.add_argument("--answer", action="append", default=[], metavar="QUESTION=OPTION")
+    p.add_argument("--set", action="append", default=[], metavar="NAME=VALUE",
+                   help=f"choose a new name: {', '.join(SETTABLE)}")
+    p.add_argument("--repo", help="monorepo checkout: check the job settings already there (names only)")
+    p.add_argument("--repo-ref", default="origin/master", help='git ref to read (default origin/master; "" = working tree)')
+    p.set_defaults(fn=cmd_reconcile)
 
     p = sub.add_parser("config", help="ready-to-paste job settings")
     p.add_argument("run")

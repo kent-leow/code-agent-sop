@@ -2,6 +2,7 @@
 import base64
 import contextlib
 import csv
+import hashlib
 import http.server
 import importlib.util
 import io
@@ -587,6 +588,22 @@ class CallGuards(Base):
         self.assertNotIn(SECRET, out + err)
         payload = self.remote.call_args[0][3]
         self.assertEqual((payload["method"], payload["path"]), ("GET", f"/admin/applications/{APP_ID}"))
+        saved = json.loads((self.run_dir / "existing" / f"app-{APP_ID}.json").read_text())
+        self.assertEqual((saved["kind"], saved["id"], saved["fields"]["appType"]), ("app", APP_ID, "SFTP Client"))
+        self.assertNotIn(SECRET, json.dumps(saved))
+
+    def test_read_workflow_shows_nested_fields_and_hides_nested_secrets(self):
+        self.remote.return_value = {"status": 200, "enc": {}, "lost": [], "body": {
+            "workflowId": APP_ID, "workflowName": "gobiz-to-nea-staging",
+            "policyConfig": {"receiverEncrypt": {"type": "PGP", "keyId": KEY_ID, "privateKey": SECRET}},
+            "webhooks": [{"webhookId": KEY_ID, "eventSubs": ["File Not Clean"], "password": SECRET}]}}
+        code, out, err = self.call("read-workflow", APP_ID)
+        self.assertEqual(code, 0, err)
+        self.assertIn(f'"keyId": "{KEY_ID}"', out)
+        self.assertIn("for cft_onboard.py reconcile", out)
+        saved = (self.run_dir / "existing" / f"workflow-{APP_ID}.json").read_text()
+        self.assertIn(KEY_ID, saved)
+        self.assertNotIn(SECRET, out + err + saved)
 
     def test_create_201_records_id_and_ciphertext_only(self):
         self.remote.return_value = {"status": 201, "probe": "x", "lost": [],
@@ -806,6 +823,344 @@ class RemoteProgram(unittest.TestCase):
         self.assertEqual(res, {"error": "encrypt_failed"})
 
 
+def ulid(tail: str) -> str:
+    return "01K76" + "0" * (21 - len(tail)) + tail
+
+
+GOBIZ_ID, NEA_ID, G2A_ID, A2G_ID = ulid("GB"), ulid("NEA"), ulid("G2A"), ulid("A2G")
+K1_ID, K2_ID, WH_ID = ulid("K1"), ulid("K2"), ulid("WH")
+ED_PUB = "ssh-ed25519 " + base64.b64encode(struct.pack(">I", 11) + b"ssh-ed25519" + struct.pack(">I", 32)
+                                          + b"e" * 32).decode()
+ED_OTHER = "ssh-ed25519 " + base64.b64encode(struct.pack(">I", 11) + b"ssh-ed25519" + struct.pack(">I", 32)
+                                            + b"o" * 32).decode()
+
+
+def v4_key_packet() -> bytes:
+    """A complete RFC 4880 v4 public key packet body (RSA), so the key ID can be computed."""
+    mpi = lambda b: struct.pack(">H", (len(b) - 1) * 8 + b[0].bit_length()) + b
+    return b"\x04" + struct.pack(">I", 1765000000) + b"\x01" + mpi(b"\xc3" + b"\x11" * 255) + mpi(b"\x01\x00\x01")
+
+
+def pgp_v4_block() -> str:
+    body = v4_key_packet()
+    b64 = base64.b64encode(b"\x99" + struct.pack(">H", len(body)) + body).decode()
+    return ("-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n" + "\n".join(b64[i:i + 64] for i in range(0, len(b64), 64))
+            + "\n=ab12\n-----END PGP PUBLIC KEY BLOCK-----")
+
+
+class Reconcile(Base):
+    """The agency is already in CFT (NEA on staging over SFTP since Oct 2025); the form now asks for HTTPS."""
+
+    def setUp(self):
+        super().setUp()
+        self.ssh = self.write(ED_OTHER + " new-pair\n", "gobiz.pub")
+
+    def nea_existing(self, nea_type="SFTP Client", g2a_policy=None, g2a_hooks=1, a2g=True, slug="nea",
+                     label="staging", extra_apps=None, extra_wfs=None):
+        apps = {GOBIZ_ID: {"clientId": GOBIZ_ID, "appName": "gobiz(nea)", "appZone": "Internet",
+                           "appType": "SFTP Client", "sftpClientSSH": ED_PUB + " gobiz"},
+                NEA_ID: {"clientId": NEA_ID, "appName": slug, "appZone": "Intranet", "appType": nea_type}}
+        pc = {"sensitive": "yes", "senderDecrypt": {"type": "PGP", "keyId": K1_ID},
+              "receiverEncrypt": {"type": "PGP", "keyId": K2_ID, "format": "Binary"}} if g2a_policy is None else g2a_policy
+        g2a = f"gobiz-to-{slug}-{label}"
+        wfs = {G2A_ID: {"workflowId": G2A_ID, "workflowName": g2a, "vanityId": g2a,
+                        "status": "Active", "senderApp": {"appId": GOBIZ_ID}, "receiverApp": {"appId": NEA_ID},
+                        "policyConfig": pc, "webhooks": [{"webhookId": WH_ID, "eventSubs": ["File Not Clean"]}] * g2a_hooks}}
+        if a2g:
+            wfs[A2G_ID] = {"workflowId": A2G_ID, "workflowName": f"{slug}-to-gobiz-{label}", "status": "Active",
+                           "senderApp": {"appId": NEA_ID}, "receiverApp": {"appId": GOBIZ_ID}, "webhooks": []}
+        apps.update(extra_apps or {})
+        wfs.update(extra_wfs or {})
+        folder = self.run_dir / "existing"
+        folder.mkdir(exist_ok=True)
+        for kind, items in (("app", apps), ("workflow", wfs)):
+            for i, f in items.items():   # the shape cft_call.py save_existing writes
+                (folder / f"{kind}-{i}.json").write_text(json.dumps({"kind": kind, "id": i, "read_at": "t", "fields": f}))
+
+    def reconcile(self, *args, ok=True):
+        r = self.onboard("reconcile", str(self.run_dir), *args)
+        if ok:
+            self.assertEqual(r.returncode, 0, r.stderr)
+        return r
+
+    def rec(self) -> dict:
+        return json.loads((self.run_dir / "reconcile.json").read_text())
+
+    def plan_json(self) -> dict:
+        return json.loads((self.run_dir / "run-plan.json").read_text())
+
+    def items(self) -> dict:
+        return json.loads((self.run_dir / "ids.json").read_text())["items"]
+
+    def switch(self, *answers, form=None):
+        self.plan(form or response(), extra=("--gobiz-ssh-pub", str(self.ssh)))
+        self.nea_existing()
+        return self.reconcile(*[x for a in answers for x in ("--answer", a)])
+
+    def test_needs_reads_first(self):
+        self.plan(response())
+        r = self.reconcile(ok=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("read each existing item first", r.stderr)
+
+    def test_protocol_switch_detected_asks_with_side_effects_and_holds_creates(self):
+        r = self.switch()
+        rec = self.rec()
+        self.assertEqual(rec["change_type"], "update")
+        self.assertIn("protocol switch SFTP → HTTPS", rec["kinds"])
+        self.assertIn("direction no longer requested: agency to GoBiz", rec["kinds"])
+        self.assertEqual(rec["pending"], ["agency_app", "agency_to_gobiz_dropped"])
+        q = {x["id"]: x for x in rec["questions"]}
+        opts = {o["key"]: o for o in q["agency_app"]["options"]}
+        self.assertEqual(list(opts), ["replace", "parallel", "keep"])
+        self.assertFalse(any(o["recommended"] for o in opts.values()))    # the agency decides, not the tool
+        self.assertIn("replace its SFTP channel, or keep both", q["agency_app"]["ask"])
+        self.assertIn("type SFTP Client → HTTPS Client", opts["replace"]["label"])
+        self.assertTrue(any("no update: a person makes this change in the portal" in e
+                            for e in opts["replace"]["side_effects"]))
+        self.assertTrue(any("SFTP connection stops" in e for e in opts["replace"]["side_effects"]))
+        par = opts["parallel"]["side_effects"]
+        self.assertIn("nea-https", opts["parallel"]["label"])
+        self.assertTrue(any("50 application slots" in e for e in par))
+        self.assertTrue(any("Named like a team of the agency: `nea-https`, workflows `gobiz-to-nea-https-stg`, "
+                            "webhook `nea-https-staging-webhook`" in e for e in par))
+        self.assertTrue(any("copies every NEA file into every folder under NEA" in e for e in par))
+        self.assertTrue(all(o["side_effects"] for x in rec["questions"] for o in x["options"]))
+        self.assertIn("open questions: agency_app, agency_to_gobiz_dropped", r.stdout)
+        # GoBiz app matched despite the space (`gobiz(nea)` = `gobiz (nea)`), reused and recorded
+        self.assertEqual(self.items()["app:gobiz (nea)"], {**self.items()["app:gobiz (nea)"], "id": GOBIZ_ID,
+                                                            "source": "existing"})
+        self.assertTrue(any("SSH key given to `check` is not the key" in w for w in rec["warnings"]))
+        plan = self.plan_json()
+        steps = {s["name"]: s for s in plan["steps"]}
+        self.assertEqual(steps["gobiz (nea)"]["existing"], GOBIZ_ID)
+        self.assertIn("answer the reconcile question", steps["nea"]["blocked"])
+        self.assertNotIn("Step 2", [m["guide"] for m in plan["manual"]])
+        md = (self.run_dir / "reconcile.md").read_text()
+        for text in ("**Change type: update**", "| Option | What happens | Side effects |", "## Suggested next steps",
+                     "1. Answer the open question(s)"):
+            self.assertIn(text, md)
+        self.assertIn("⛔ No create until these are answered", (self.run_dir / "run-plan.md").read_text())
+        out = self.all_outputs(r)
+        self.assertNotIn(SECRET, out)
+        self.assertNotIn(EMAIL, out)
+
+    def test_replace_edits_the_same_app_in_the_portal_and_reuses_the_workflows(self):
+        self.switch("agency_app=replace")
+        rec = self.rec()
+        self.assertEqual(rec["pending"], ["agency_key", "agency_to_gobiz_dropped"])     # follow-up appeared
+        self.assertEqual(rec["decisions"]["channel"], "replace")
+        self.assertEqual(self.items()["app:nea"]["id"], NEA_ID)                       # same app: reused, not created
+        self.reconcile("--answer", "agency_key=same", "--answer", "agency_to_gobiz_dropped=keep")
+        rec = self.rec()
+        self.assertEqual(rec["pending"], ["gobiz_to_agency"])
+        q = next(x for x in rec["questions"] if x["id"] == "gobiz_to_agency")
+        self.assertNotIn("old app", q["ask"])                    # the workflows keep pointing at the same app ID
+        self.assertIn("it has 1 webhook(s); the plan has 2", q["ask"])
+        edit = next(o for o in q["options"] if o["key"] == "edit")
+        self.assertTrue(any("settings and the deployed job stay" in e for e in edit["side_effects"]))
+        self.assertTrue(any("together with the application edit" in e for e in edit["side_effects"]))
+        r = self.reconcile("--answer", "gobiz_to_agency=edit")
+        self.assertIn("no open questions", r.stdout)
+        rec = self.rec()
+        self.assertEqual(rec["answers"], {"agency_app": "replace", "agency_key": "same",
+                                          "agency_to_gobiz_dropped": "keep", "gobiz_to_agency": "edit"})
+        items = self.items()
+        self.assertEqual(items["workflow:gobiz-to-nea-staging"]["id"], G2A_ID)
+        self.assertEqual(items["key:gobiz-uses-this-public-key-to-encrypt-files-via-cft-to-nea"]["id"], K1_ID)
+        self.assertEqual(items["key:cft-uses-this-key-to-encrypt-files-from-gobiz-via-cft-to-nea"]["id"], K2_ID)
+        plan = self.plan_json()
+        self.assertEqual([s["name"] for s in plan["steps"] if not s.get("existing")], [])   # nothing to create
+        guides = [m["guide"] for m in plan["manual"]]
+        self.assertIn("Step 4 (edit)", guides)
+        self.assertIn("Step 7 (edit)", guides)
+        self.assertNotIn("Step 7a", guides)                              # no new workflow -> no GoBiz webhook IDs
+        app_edit = next(m for m in plan["manual"] if m["guide"] == "Step 4 (edit)")
+        self.assertIn("edit application `nea`", app_edit["what"])
+        self.assertIn("type SFTP Client → HTTPS Client", app_edit["what"])
+        self.assertIn("new HTTPS Client account details", next(m for m in plan["manual"] if m["guide"] == "Step 10")["what"])
+        order = [plan["steps"][o["call"] - 1]["name"] if "call" in o else plan["manual"][o["manual"]]["guide"]
+                 for o in plan["order"]]
+        self.assertLess(order.index("Step 4 (edit)"), order.index("Step 7 (edit)"))
+        nxt = "\n".join(rec["next"])
+        for text in ("Agree the switch date and time", "SFTP connection stops", "Portal (you, at that time): edit "
+                     "application `nea`", "Portal: edit workflow", "Step 10: hand the new HTTPS Client credentials",
+                     "Delete the unused GoBiz SSH key pair"):
+            self.assertIn(text, nxt)
+        self.assertNotIn("delete the old app", nxt)
+        self.assertEqual(self.reconcile().returncode, 0)                 # answers kept on a plain re-run
+        self.assertEqual(self.rec()["pending"], [])
+        self.onboard("config", str(self.run_dir), "--out", str(self.run_dir / "job-config"))
+        send = (self.run_dir / "job-config" / "send-to-agency-job.application-staging.yml.txt").read_text()
+        self.assertIn("`gobiz-to-nea-staging` is an existing CFT workflow", send)
+        rep = self.onboard("report", str(self.run_dir), "--out", str(self.run_dir / "run-report.md"))
+        self.assertEqual(rep.returncode, 0, rep.stderr)
+        report = (self.run_dir / "run-report.md").read_text()
+        self.assertIn("## Existing setup in CFT", report)
+        self.assertIn("- Channel: **replace** — portal edit of `nea`", report)
+        self.assertIn("✅ in CFT already", report)
+        self.assertIn("## Suggested next steps (reconcile)", report)
+
+    def test_parallel_adds_a_second_channel_named_like_a_team(self):
+        self.switch("agency_app=parallel")
+        rec = self.rec()
+        self.assertEqual(rec["decisions"]["channel"], "parallel")
+        self.assertEqual(rec["pending"], ["agency_key"])          # the old channel's dropped direction is not asked
+        self.assertNotIn("direction no longer requested: agency to GoBiz", rec["kinds"])
+        self.reconcile("--answer", "agency_key=same")
+        rec = self.rec()
+        self.assertEqual(rec["pending"], [])
+        names = rec["decisions"]["names"]
+        self.assertEqual((names["agency_app"], names["gobiz_to_agency"], names["webhook_agency"]),
+                         ("nea-https", "gobiz-to-nea-https-stg", "nea-https-staging-webhook"))
+        verdicts = {r[0]: r[3] for r in rec["rows"]}
+        self.assertEqual(verdicts["Agency app (old channel)"], "keep as is")
+        self.assertEqual(verdicts["Workflow GoBiz to agency (old channel)"], "keep as is (old channel)")
+        self.assertEqual(verdicts["Workflow agency to GoBiz (old channel)"], "keep as is (old channel)")
+        items = self.items()
+        self.assertNotIn("app:nea", items)                         # old app and workflows untouched, not reused
+        self.assertNotIn("workflow:gobiz-to-nea-staging", items)
+        self.assertEqual(items["key:gobiz-uses-this-public-key-to-encrypt-files-via-cft-to-nea"]["id"], K1_ID)
+        self.assertEqual(items["key:cft-uses-this-key-to-encrypt-files-from-gobiz-via-cft-to-nea"]["id"], K2_ID)
+        plan = self.plan_json()
+        calls = {s["name"]: s for s in plan["steps"] if not s.get("existing")}
+        self.assertEqual(list(calls), ["nea-https", "gobiz-to-nea-https-stg"])
+        self.assertEqual(calls["nea-https"]["body"]["appType"], "HTTPS Client")
+        wf = calls["gobiz-to-nea-https-stg"]["body"]
+        self.assertEqual((wf["senderApp"]["appId"], wf["receiverApp"]["appId"]),
+                         ({"$ref": "app:gobiz (nea)"}, {"$ref": "app:nea-https"}))
+        self.assertEqual(wf["metadata"]["receiver_agency"], "NEA")
+        self.assertIn({"$ref": "webhook:nea-https-staging-webhook"}, [h["webhookId"] for h in wf["webhooks"]])
+        guides = [m["guide"] for m in plan["manual"]]
+        self.assertNotIn("Step 4 (edit)", guides)
+        self.assertIn("second channel `nea-https`", next(m for m in plan["manual"] if m["guide"] == "Step 10")["what"])
+        nxt = "\n".join(rec["next"])
+        for text in ("Confirm with the agency that it keeps both channels", "Create the second-channel app `nea-https`",
+                     "Create the new workflow `gobiz-to-nea-https-stg`",
+                     "Step 9: add `gobiz-to-nea-https-stg` under NEA in the send job settings next to the old"):
+            self.assertIn(text, nxt)
+        self.onboard("config", str(self.run_dir), "--out", str(self.run_dir / "job-config"))
+        send = (self.run_dir / "job-config" / "send-to-agency-job.application-staging.yml.txt").read_text()
+        self.assertIn("Every folder under NEA gets every file", send)
+        self.assertIn("Second channel: add `gobiz-to-nea-https-stg` next to the old channel's folder(s)", send)
+        self.assertIn("          gobiz-to-nea-https-stg:", send)
+
+    def test_parallel_with_a_team_appends_the_channel_and_needs_a_short_workflow_name(self):
+        self.plan(response(), extra=("--gobiz-ssh-pub", str(self.ssh), "--team", "eais", "--env-label", "stg"))
+        self.nea_existing(slug="nea-eais", label="stg")
+        r = self.reconcile("--answer", "agency_app=parallel", ok=False)
+        self.assertEqual(r.returncode, 2)                          # gobiz-to-nea-eais-https-stg is 27 characters
+        self.assertIn("no workflow name for `nea-eais-https` fits 8-24 characters", r.stderr)
+        self.reconcile("--answer", "agency_app=parallel", "--set", "gobiz_to_agency=gobiz-to-nea-eais-h-stg")
+        names = self.rec()["decisions"]["names"]
+        self.assertEqual((names["agency_app"], names["gobiz_to_agency"]), ("nea-eais-https", "gobiz-to-nea-eais-h-stg"))
+
+    def test_second_channel_already_in_cft_is_reused_without_a_question(self):
+        chan_id, wf_id = ulid("HTTPS"), ulid("G2AH")
+        self.plan(response(), extra=("--gobiz-ssh-pub", str(self.ssh)))
+        self.nea_existing(
+            extra_apps={chan_id: {"clientId": chan_id, "appName": "nea-https", "appZone": "Intranet",
+                                  "appType": "HTTPS Client"}},
+            extra_wfs={wf_id: {"workflowId": wf_id, "workflowName": "gobiz-to-nea-https-stg", "status": "Active",
+                               "senderApp": {"appId": GOBIZ_ID}, "receiverApp": {"appId": chan_id}}})
+        self.reconcile("--answer", "agency_key=same")
+        rec = self.rec()
+        self.assertNotIn("agency_app", [q["id"] for q in rec["questions"]])
+        self.assertEqual(rec["decisions"]["channel"], "parallel")
+        self.assertIn("second channel already in CFT: `nea-https`", " ".join(rec["kinds"]))
+        items = self.items()
+        self.assertEqual((items["app:nea-https"]["id"], items["workflow:gobiz-to-nea-https-stg"]["id"]), (chan_id, wf_id))
+        self.assertTrue(all(s.get("existing") for s in self.plan_json()["steps"]))
+        self.assertNotIn("Other", [r[0] for r in rec["rows"]])
+        self.assertNotIn("Create the second-channel app", "\n".join(rec["next"]))
+
+    def test_new_workflow_gets_a_short_name_and_a_job_folder_change(self):
+        self.switch("agency_app=replace", "agency_key=same", "agency_to_gobiz_dropped=keep", "gobiz_to_agency=new")
+        rec = self.rec()
+        self.assertEqual(rec["decisions"]["names"]["gobiz_to_agency"], "gobiz-to-nea-v2-staging")
+        plan = self.plan_json()
+        self.assertIn("gobiz-to-nea-v2-staging", [s["name"] for s in plan["steps"] if not s.get("existing")])
+        self.assertIn("Step 7a", [m["guide"] for m in plan["manual"]])
+        self.assertIn("Step 9: change the send job folder to `gobiz-to-nea-v2-staging`", "\n".join(rec["next"]))
+        self.assertNotIn("workflow:gobiz-to-nea-staging", self.items())
+        self.assertEqual(self.reconcile("--set", "gobiz_to_agency=short", ok=False).returncode, 2)   # < 8 characters
+        self.reconcile("--set", "gobiz_to_agency=gobiz-to-nea-v2-stg")
+        self.assertEqual(self.rec()["decisions"]["names"]["gobiz_to_agency"], "gobiz-to-nea-v2-stg")
+
+    def test_keep_stops_the_run(self):
+        self.switch("agency_app=keep")
+        rec = self.rec()
+        self.assertIn("confirm the protocol", rec["decisions"]["stopped"])
+        self.assertTrue(all("reconcile stopped the run" in s["blocked"]
+                            for s in self.plan_json()["steps"] if not s.get("existing")))
+        self.assertTrue(rec["next"][-1].startswith("Stopped:"))
+
+    def test_key_rotation_names_a_new_key_with_the_form_key_id(self):
+        self.switch("agency_app=replace", "agency_key=new", form=response(**{"Public key for PGP file encryption": pgp_v4_block()}))
+        rec = self.rec()
+        kid = json.loads((self.run_dir / "request.json").read_text())["agency_pgp_key_id"]
+        new_key = f"cft-uses-this-key-to-encrypt-files-from-gobiz-via-cft-to-nea-{kid[-8:].lower()}"
+        self.assertEqual(rec["decisions"]["names"]["key_gobiz_to_agency_encrypt"], new_key)
+        self.assertIn("PGP key rotation", rec["kinds"])
+        key_q = next(x for x in rec["questions"] if x["id"] == "agency_key")
+        self.assertIn(kid, key_q["ask"])
+        self.assertNotIn("key:cft-uses-this-key-to-encrypt-files-from-gobiz-via-cft-to-nea", self.items())
+        step5a = next(m for m in self.plan_json()["manual"] if m["guide"] == "Step 5a")
+        self.assertIn(new_key, step5a["values"])
+        self.assertIn(f"PGP key ID `{kid}`", step5a["what"])
+
+    def test_already_onboarded_reuses_everything(self):
+        form = response(**{"Do you require file encryption from GoBusiness to Agency?": "No"})
+        self.plan(form)
+        self.nea_existing(nea_type="HTTPS Client", g2a_policy={}, g2a_hooks=2, a2g=False)
+        self.reconcile()
+        rec = self.rec()
+        self.assertEqual((rec["change_type"], rec["pending"], rec["kinds"]), ("already-onboarded", [], []))
+        plan = self.plan_json()
+        self.assertTrue(all(s.get("existing") for s in plan["steps"]))
+        self.assertIn("Nothing new to hand over", next(m for m in plan["manual"] if m["guide"] == "Step 10")["what"])
+        self.assertTrue(any("check the agency webhook points to" in c for c in rec["checks"]))
+
+    def test_bad_answer_or_set_refused(self):
+        self.switch()
+        r = self.reconcile("--answer", "agency_app=maybe", ok=False)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("options are replace, parallel, keep", r.stderr)
+        self.assertEqual(self.reconcile("--set", "nope=x", ok=False).returncode, 2)
+        self.assertEqual(self.reconcile("--answer", "agency_app", ok=False).returncode, 2)
+
+    def test_repo_check_reads_names_only(self):
+        repo = self.dir / "monorepo"
+        kms = "AQICsentinel-kms-ciphertext"
+        jobs = {"send": ("molb-sftp-send-to-agency-job", "    agency:\n      NEA:\n        root:\n        upload-folders:\n"
+                         "          gobiz-to-nea-staging:\n            encryption-key: ${X}\n        sftp-credentials:\n"
+                         "          username: ${MOLB_INTERNET_CFT_NEA_USER_NAME}\n      IMDA:\n        root:\n"),
+                "receive": ("molb-sftp-receive-from-agency-job", "      NEA:\n        agencyCode: NEA\n"
+                            "        download-folders:\n          nea-to-gobiz-staging:\n            decryption-key: ${Y}\n")}
+        for job, (name, yml) in jobs.items():
+            base = repo / "jobs/gradle/springboot" / name
+            (base / "src/main/resources").mkdir(parents=True)
+            (base / "deploy_fargate/staging/staging").mkdir(parents=True)
+            (base / "src/main/resources/application-staging.yml").write_text("integration:\n  cft:\n" + yml)
+            pgp = ("MOLB_PGP_FILE_ENCRYPTION_NEA_PUBLIC_KEY_BASE64" if job == "send"
+                   else "MOLB_SFTP_PGP_FILE_ENCRYPTION_NEA_RECEIVER_PRIVATE_KEY_BASE64")
+            (base / "deploy_fargate/staging/staging/terragrunt.hcl").write_text(
+                f'  MOLB_INTERNET_CFT_NEA_PASSWORD   = "{kms}"\n  MOLB_INTERNET_CFT_NEA_PRIVATE_KEY = "{kms}"\n'
+                f'  {pgp} = "{kms}"\n  MOLB_INTERNET_CFT_NEA_USER_NAME = "{GOBIZ_ID}"\n')
+        r = self.switch("agency_app=replace", "agency_key=same", "agency_to_gobiz_dropped=keep", "gobiz_to_agency=edit")
+        r = self.reconcile("--repo", str(repo), "--repo-ref", "")
+        rec = self.rec()
+        send, receive = rec["repo"]["jobs"]["send"], rec["repo"]["jobs"]["receive"]
+        self.assertEqual((send["agency_block"], send["folders"], send["username_is_gobiz_app"]),
+                         (True, ["gobiz-to-nea-staging"], True))
+        self.assertTrue(all(send["vars"].values()))
+        self.assertEqual(receive["folders"], ["nea-to-gobiz-staging"])
+        self.assertIn("Step 9: the send job already has `gobiz-to-nea-staging` in the repo (working tree): no change",
+                      rec["next"])
+        self.assertIn("## Job settings in the repo (working tree)", (self.run_dir / "reconcile.md").read_text())
+        self.assertNotIn(kms, self.all_outputs(r))
+
+
 class KeyHelpers(unittest.TestCase):
     m = load("cft_onboard", ONBOARD)
 
@@ -825,6 +1180,15 @@ class KeyHelpers(unittest.TestCase):
         self.assertIsNone(self.m.check_pgp_public_key(pgp_block())[1])
         self.assertIn("armored", self.m.check_pgp_public_key("mQENBGsa")[1])
         self.assertIn("public key packet", self.m.check_pgp_public_key(pgp_block(0xB4))[1])
+
+    def test_pgp_key_id_is_rfc4880_v4_fingerprint_tail(self):
+        body = v4_key_packet()
+        want = hashlib.sha1(b"\x99" + struct.pack(">H", len(body)) + body).hexdigest()[-16:].upper()
+        self.assertEqual(self.m.pgp_key_id(pgp_v4_block()), want)
+        new_format = base64.b64encode(bytes([0xC6, 0xFF]) + struct.pack(">I", len(body)) + body).decode()
+        self.assertEqual(self.m.pgp_key_id(f"-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n{new_format}\n"
+                                           "-----END PGP PUBLIC KEY BLOCK-----"), want)
+        self.assertIsNone(self.m.pgp_key_id(pgp_block()))               # truncated packet: no ID, no crash
 
 
 if __name__ == "__main__":

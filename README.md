@@ -225,7 +225,7 @@ Extended variant only.
 | `understand-anything` | Explain a feature, card, MR, flow or incident → `tldr.md` (read-only) | explain, how does, tldr |
 | `production-sanity-check` | Post-deploy verdict per app (ECS, ALB, logs before vs after), prod by default (read-only) | sanity check, did the deploy succeed |
 | `investigate-apex` | APEX Cloud API failures → Mermaid incident report | apex failure, correlation id |
-| `cft-auto-onboarding` | The one CFT onboarding command: form export (CSV or Jira card) → check → plan mode (who does each step: agent or you) → portal check + approved Admin API create per application/workflow → job settings, run report (POC, staging). Card without a form → read-only checklist from the live guide | cft, cft onboarding, cft form csv, sftp to https |
+| `cft-auto-onboarding` | The one CFT onboarding command: form export (CSV or Jira card) → check → plan mode (who does each step: agent or you) → portal check + approved Admin API create per application/workflow → job settings, run report (POC, staging). Agency already in CFT → reads the IDs you give, detects the update (SFTP→HTTPS or zone: replace the channel in the portal, or keep both with a second channel such as `nea-https`; direction, key, webhooks), asks follow-ups with side effects, suggests next steps. Card without a form → read-only checklist from the live guide | cft, cft onboarding, cft form csv, sftp to https, cft update |
 | `fix-vulnerabilities` | Fetch all GitLab security findings, fix each, re-sync | fix vulnerabilities, CVE fix |
 
 [↑ Back to contents](#contents)
@@ -266,7 +266,7 @@ Extended variant only. All network scripts are read-only unless stated.
 | `investigate-apex` | APEX log search + failure-path tracing |
 | `apex-onboarding` | APEX API Portal onboarding checklist per scenario |
 | `cft-agency-onboarding` | CFT checklist derived from the live Confluence guide |
-| `cft-admin-api` | CFT Admin API through the call runner: form check, call plan, guarded creates, encrypted one-time secrets, job settings, run report (POC: production refused) |
+| `cft-admin-api` | CFT Admin API through the call runner: form check, call plan, comparison with what is already in CFT (`reconcile`), guarded creates, encrypted one-time secrets, job settings, run report (POC: production refused) |
 | `fix-vulnerabilities` | GitLab vulnerability fetch + report |
 
 [↑ Back to contents](#contents)
@@ -446,7 +446,7 @@ python3 -m unittest discover -s tests -t .
 | `test_docs_validator.py` | `.docs/` naming: Jira key, investigation topics, fix logs |
 | `test_check_numbers.py` | deep-think number audit: weighted totals, weights sum to 100, effort sums with ranges, chart values match totals |
 | `test_confluence_render.py` | Confluence page converter: panels, lozenges, coloured cells, charts, task lists, Mermaid as image attachments (caption alt text, width, stale or missing render refused); refuses PlantUML, raw HTML, relative links |
-| `test_cft_admin_api.py` | CFT form check and call plan, call guards (no network when refused, production off), recorded IDs, in-runner secret encryption, job settings shape, run report, no secret in any output |
+| `test_cft_admin_api.py` | CFT form check and call plan, call guards (no network when refused, production off), recorded IDs, in-runner secret encryption, job settings shape, run report, existing-setup reconcile (SFTP→HTTPS switch: replace or second channel, follow-up questions, key rotation, repo check), PGP key ID, no secret in any output |
 | `test_render_diagrams.py` | Diagram renderer with a stub `mmdc`: every block rendered, manifest sizes, unchanged skipped, failures reported, output accepted by the converter |
 
 Offline — no network or real credentials. Run after editing agents/skills and after broadcast-sync.

@@ -1,23 +1,23 @@
 ---
-description: "The one CFT onboarding command. Onboards an agency to CFT from its FormSG onboarding export (CSV, or the form attached to a Jira card): checks the form, then enters plan mode — one ordered plan that says which steps the agent runs and which you do in the CFT portal — and only after your go creates applications and workflows one approved call at a time from inside our network, records IDs, writes ready-to-paste job settings and a run report. The Admin API cannot list, so before every create you check the portal first. A Jira card without a form (new team, SFTP→HTTPS, new direction, webhook change, key rotation) gets a read-only checklist from the live guide. Proof of concept on staging; production refused until switched on. Triggers: cft, cft onboarding, cft auto onboarding, onboard agency to cft, cft form csv, create cft application, create cft workflow, cft workflow, sftp to https, cft guide."
+description: "The one CFT onboarding command. Onboards an agency to CFT from its FormSG onboarding export (CSV, or the form attached to a Jira card): checks the form, then enters plan mode — one ordered plan that says which steps the agent runs and which you do in the CFT portal — and only after your go creates applications and workflows one approved call at a time from inside our network, records IDs, writes ready-to-paste job settings and a run report. The Admin API cannot list, so before every create you check the portal first. Agency already in CFT (you give the IDs): it reads them, tells whether this is an update (SFTP→HTTPS or zone: replace the channel, or keep both with a second channel such as nea-https; new or dropped direction, key rotation, webhooks), asks each follow-up question with its side effects, reuses what exists and suggests what to do next. A Jira card without a form (new team, SFTP→HTTPS, new direction, webhook change, key rotation) gets a read-only checklist from the live guide. Proof of concept on staging; production refused until switched on. Triggers: cft, cft onboarding, cft auto onboarding, onboard agency to cft, cft form csv, create cft application, create cft workflow, cft workflow, sftp to https, cft second channel, keep sftp and https, cft update, existing cft agency, cft guide."
 tools: [read, search, execute, edit, todo]
 argument-hint: "Jira key (form CSV attached) or form export CSV path + env (staging) [+ team, env label, GoBiz SSH public key file]"
 ---
 
-**Input**: Jira key or FormSG export CSV + env → **Output**: `<DOCS_DIR>/cft-run-<agency>-<env>/` (request, plan, IDs, encrypted secrets, `job-config/`, `run-report.md`) · no form → `<DOCS_DIR>/cft-checklist.md`
+**Input**: Jira key or FormSG export CSV + env → **Output**: `<DOCS_DIR>/cft-run-<agency>-<env>/` (request, plan, IDs, encrypted secrets, `reconcile.md` when the agency is already in CFT, `job-config/`, `run-report.md`) · no form → `<DOCS_DIR>/cft-checklist.md`
 
 Load **docs-folder** and **cft-admin-api** skills; **cft-agency-onboarding** for the live guide (and the no-form checklist); **aws-access** Login when AWS SSO has expired; **jira-ticket** for the Jira intake and comment. `S=.github/skills/cft-admin-api/scripts`. Calls run unsandboxed with `source ~/.zshenv` in the same command.
 
 | Who | Does |
 |---|---|
-| 🤖 agent | form check, plan, `record` of IDs you give, CFT Admin API creates (applications, workflows) after your yes, job settings files, run report |
-| 👤 you | portal check before each create, keys, webhooks, GoBiz SSH key, connection test, KMS values + merge request, hand-over to the agency |
+| 🤖 agent | form check, plan, reads + comparison of what the agency already has in CFT, `record` of IDs you give, CFT Admin API creates (applications, workflows) after your yes, job settings files, run report |
+| 👤 you | IDs of what is already in CFT, answers to the follow-up questions, portal check before each create, portal edits, keys, webhooks, GoBiz SSH key, connection test, KMS values + merge request, hand-over to the agency |
 
 ## Phase 1 — Intake
 
 - CALL: DOCS_FOLDER(REQUEST, TICKET=<Jira key>, CAN_CREATE_JIRA=false) → DOCS_DIR
 - IF: CSV path → use it. IF: Jira key → jira-ticket: list attachments, download the newest `*.csv` form export into `DOCS_DIR`
-- IF: Jira key without a form CSV (change to an existing agency: new team, SFTP→HTTPS, new direction, webhook change, key rotation) → CALL cft-agency-onboarding Phases 1–6 → EMIT `cft-checklist.md` path, guide version, gaps → STOP (read-only, no CFT call)
+- IF: Jira key without a form CSV (change to an existing agency, no new form: new team, SFTP→HTTPS, new direction, webhook change, key rotation) → CALL cft-agency-onboarding Phases 1–6 → EMIT `cft-checklist.md` path, guide version, gaps → STOP (read-only, no CFT call)
 - STORE: `RUN=<DOCS_DIR>/cft-run-<agency code lower>-<env>` (agency code read in Phase 2)
 - IF: env not given → ask; never default to production
 - The export holds personal data and the webhook password: never print or quote its cells; read it only through the script
@@ -34,9 +34,29 @@ Load **docs-folder** and **cft-admin-api** skills; **cft-agency-onboarding** for
   - `👤 check portal → 🤖 create` — application/workflow: you check the portal, the agent creates it only if it is not there
   - `👤 you → 🤖 records the ID` — keys, webhooks: you create or look them up in the portal, the agent records the ID
   - `👤 you` / `🤖 + 👤` — steps outside the API (SSH key, test, KMS values + merge request, hand-over)
+- ASK: "Does <agency> already have applications or workflows in CFT <env>? The Admin API cannot list — give their IDs (portal → Applications / Workflows), or say none." Never assume none. None → next bullet. IDs given → Phase 3a, then come back here
 - cft-agency-onboarding Phase 2 (live guide) → if the guide's version or names differ from the plan, report the difference and STOP until the user decides
 - EMIT: the plan + "the Admin API cannot list applications or workflows, so I will ask you to check the portal before each create"
 - STOP: ask "Start the run on <env>?" → no → end here (the plan stays in `$RUN`); yes → Phase 4
+
+## Phase 3a — Existing setup (agency already in CFT)
+
+- Model (cft-admin-api "How agencies, teams and channels map"): one GoBiz app `gobiz (<agency>)` per agency; one agency app per team `<agency>[-<team>]`; a workflow pairs the two and is the job folder; the jobs group folders under the agency code and copy every file of the agency into every folder. Ask for the IDs of **all** the agency's apps and workflows (every team and channel, e.g. `nea` and `nea-https`), not only the one on the card
+- ASK: "May I read these <N> items on <env> now? Read-only, no change in CFT." No → `record` each ID the user gives, continue Phase 3 without a comparison
+- CALL: Phase 4 (selftest, health) → LOOP: each ID → `python3 $S/cft_call.py --env <env> --run $RUN read-app <ID>` (application) / `read-workflow <ID>` (workflow); each read saves `$RUN/existing/<kind>-<ID>.json` (no secrets)
+- `python3 $S/cft_onboard.py reconcile $RUN [--repo <workspace>/molb-monorepo]` (`--repo`: job settings already in the repo, names only, default `origin/master`)
+- EMIT `reconcile.md`: change type (`new-agency` · `new-team` · `update` · `already-onboarded`) and kinds (protocol switch, zone change, second channel, new / dropped direction, encryption change, PGP key rotation, webhook change, inactive workflow), the form-vs-CFT table, warnings, checks for a person
+- LOOP: while `reconcile.json` `pending` is not empty
+  - `read-app <ID>` / `read-workflow <ID>` in `pending` → read it, re-run `reconcile`
+  - each open question → AskUserQuestion: its `ask` text; one option per `options` entry, recommended first with "(Recommended)" (none when no option is recommended), description = its `side_effects` (all of them, plain words) → `python3 $S/cft_onboard.py reconcile $RUN --answer <id>=<key>`; answers are kept, follow-up questions may appear (`agency_app=replace` → `agency_key`, the dropped-direction and workflow questions; `agency_app=parallel` → `agency_key` only)
+  - `agency_app` (the agency app in CFT is another protocol or zone than the form) — a business decision of the agency, never guessed:
+    - `replace`: the agency moves its whole channel → a person edits the same app in the portal (no update API) at a time agreed with the agency; workflows and job settings stay; new credentials handed over
+    - `parallel`: the agency keeps both → new app `<agency>[-<team>]-<protocol>` (e.g. `nea-https`), its own workflows (`gobiz-to-nea-https-stg`) and webhook (`nea-https-<env>-webhook`), GoBiz app and keys reused; the old channel stays; the job settings get the new folder(s) next to the old ones, so the agency gets each file on both channels
+    - `keep`: the form is wrong → stop
+    - not clear from the card or form → offer a Jira comment asking the agency (replace or keep both, and the switch time for replace); post only after the user's yes; wait for the answer
+  - the user wants another name for a new app, workflow or key → `--set agency_app|gobiz_to_agency|agency_to_gobiz|agency_key=NAME`; `no workflow name for <channel> fits` → ask for a name of 8–24 characters → `--set`
+  - `decisions.stopped` (e.g. `agency_app=keep`: the form is wrong) → EMIT the reason + `next` → STOP
+- EMIT: reused (✅ in CFT, recorded with source `existing`), to create, portal edits / deactivations, the side effects the user accepted, and **Suggested next steps** (`reconcile.json` `next`, in order) → show the rewritten `run-plan.md` → back to Phase 3
 
 ## Phase 4 — Reach
 
@@ -45,11 +65,13 @@ Load **docs-folder** and **cft-admin-api** skills; **cft-agency-onboarding** for
 ## Phase 5 — Run the plan (rows of `order`, in order)
 
 - LOOP: each row
+  - IF: `✅ in CFT` (reused, from reconcile) or `✅ recorded` → nothing to do, next row
+  - IF: `Step 4 (edit)` / `Step 7 (edit)` / `Step 7 (deactivate)` → the user does it in the portal at the time agreed with the agency; note it for the report
   - IF: `👤 you → 🤖 records the ID` → show the step; the user does it in the portal and gives the ID → `python3 $S/cft_onboard.py record $RUN --name "<name>" --id <ID>`
   - IF: `👤 you` → show the step; Step 2 → the user gives the public key file → re-run `check … --gobiz-ssh-pub FILE` + `plan` (recorded IDs stay in `ids.json`); other steps → note them for the report and continue
   - IF: `👤 check portal → 🤖 create` → show the name, body (`run-plan.json`), the quota note (staging 50 apps / 25 workflows) → ask "Is `<name>` already in the CFT portal (<env>, <Applications|Workflows>)? The API cannot list, so please check." Options:
     - **Not there — create it** (= the yes for this one create) → `python3 $S/cft_call.py --env <env> --run $RUN --write create "<name>"`
-    - **Already there** → ask its ID → `record` (no create; its one-time secrets stay with whoever created it — say so)
+    - **Already there** → ask its ID → `read-app` / `read-workflow` it + `reconcile` (compares it with the form and records it), or `record` when the user declines the read (no create; its one-time secrets stay with whoever created it — say so)
     - **Skip** → stop the loop, go to Phase 6
   - IF: the row is ⛔ (GoBiz app without SSH key) → offer the Step 2 key (molb-util `npm run generate-gobiz-ssh-key`) or **Already there** → record; never create while ⛔
   - IF: exit ≠ 0 → STOP the loop: report the CFT code/message and what was created so far; `409 CONFLICT` → it exists after all: ask its ID → `record`; never retry a create on your own
@@ -59,12 +81,14 @@ Load **docs-folder** and **cft-admin-api** skills; **cft-agency-onboarding** for
 
 - `python3 $S/cft_onboard.py config $RUN --out $RUN/job-config` → ready-to-paste blocks for both jobs + Terragrunt variable names; the user adds the KMS values and opens the merge request
 - `python3 $S/cft_onboard.py report $RUN --out $RUN/run-report.md` → EMIT: report path, call results, steps left for a person, next actions
-- IF: Jira key → offer a Jira comment with the report summary (no secrets, no IDs of one-time secrets) → post only after the user's yes
+- IF: `reconcile.json` → EMIT its suggested next steps again with what is done ticked off (the report has them too)
+- IF: Jira key → offer a Jira comment with the report summary and, for an update, the change type, decisions and next steps (no secrets, no IDs of one-time secrets) → post only after the user's yes
 - Remind: delete the form export from `DOCS_DIR` once the run is done (personal data + webhook password)
 
 ## Constraints
 
-- Plan mode first: no CFT call (not even `selftest`) before the user's go on the plan
+- Plan mode first: no CFT call (not even `selftest`) before the user's go on the plan — except read-only reads of IDs the user gave, after their yes for those reads (Phase 3a)
+- Never answer a reconcile question for the user and never drop a side effect from the options shown; one `--answer` per answer the user gave. `agency_app` (replace or keep both) comes from the agency: never infer it from the form alone
 - Never assume an application or workflow is absent: ask for the portal check before each create; one create per explicit "not there — create it"; stop on the first error
 - Never print, paste or commit secrets: client secret, tokens, one-time CFT secrets, the form's webhook password
 - Never edit `ids.json` by hand to bypass a guard; `record` is the only way to add an ID
