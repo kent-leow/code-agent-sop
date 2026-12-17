@@ -22,7 +22,7 @@ metadata:
 | Verdict | `(/) PASS` / `(x) FAIL` / `(!) BLOCKED` + one line |
 | Summary table | AC · What must be true · Cases tested · Result (plain text only — images/links break table cells) |
 | Per AC | `----` rule → `h2` AC id · title · result → `bq.` criterion (source) → **one panel per case** → *Why this proves it* |
-| Case panel | title `AC<n> · BEFORE (default branch) · <case>` · Setup · Expected · Observed bullets · numbered Evidence · Case result |
+| Case panel | title `AC<n> · BEFORE (default branch) · <case>` · Setup · Expected · Observed bullets · numbered Evidence · Case result; phase `CHECK` (green, "Verification") = a one-off check with no BEFORE, e.g. cft-admin-api evidence |
 | Regression | `h2 No regression` → one blue panel per check: BEFORE · AFTER · evidence · result |
 | Observations | severity first; last line = run id marker (duplicate guard) |
 

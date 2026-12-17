@@ -31,7 +31,8 @@ Subcommands (problems -> one `field: reason` line each on stderr; exit 0 ok · 1
   config <DIR> --out OUT
         Ready-to-paste job settings (guide Step 9) for the send and receive jobs + Terragrunt variable names.
   report <DIR> --out FILE [--config OUT]
-        Run report: request summary, call results and IDs, steps left for a person, where secrets are, next actions.
+        Run report: request summary, call results and IDs, steps left for a person, the evidence log
+        (DIR/evidence/evidence.json, cft_evidence.py), where secrets are, next actions.
 
 Never copied into any output: the webhook password and the contact email from the form.
 Source of the names and settings: Confluence "CFT: Guide for Devs" (Steps 1-10) and the CFT Admin API specs.
@@ -648,9 +649,23 @@ def lookup_form(req, name) -> dict:
                 [("Find", f"`{name}`")], ["Open it and copy its ID → give it to me (I run `record`)"], "webhook:" + name)
 
 
+def agent_test_offer(req, job, secrets, does):
+    """Step 8 line: the agent may run the test, but it decrypts job credentials, so only after the user's
+    explicit permission (auto mode blocks credential decryption without it). Staging only; None in production."""
+    env, code = req["env"], req["agency"]["code"]
+    if env == "production":
+        return None
+    names = ", ".join(f"`{s}`" for s in secrets)
+    return (f"🤖 I can do this test for you ({env} only), but it decrypts job credentials, so I need your explicit "
+            f"permission first. Say: «yes, decrypt the {code} {env} credentials for the Step 8 test». With it I "
+            f"KMS-decrypt {names} from `{JOBS[job]}` {env} Terragrunt into 0600 files under `$TMPDIR` (never printed, "
+            f"never in the workspace), {does}, then delete the files. The portal Logs and the agency's check stay with you")
+
+
 def test_forms(req, n) -> list:
     env, code = req["env"], req["agency"]["code"]
     lo, out = code.lower(), []
+    login = [f"MOLB_INTERNET_CFT_{code}_PRIVATE_KEY", f"MOLB_INTERNET_CFT_{code}_PASSWORD"]
     connect = (f"Connect as `{n['gobiz_app']}`: `sftp -i ~/.ssh/{lo}.{env}.private «id:app:{n['gobiz_app']}»@{SFTP_HOST}` "
                f"(username = the GoBiz app's ID; `chmod 0600` the key; no key file → decrypt "
                f"`MOLB_INTERNET_CFT_{code}_PRIVATE_KEY`, and the password `MOLB_INTERNET_CFT_{code}_PASSWORD`, from the "
@@ -658,7 +673,11 @@ def test_forms(req, n) -> list:
     g2a, a2g = req["directions"]["gobiz_to_agency"], req["directions"]["agency_to_gobiz"]
     if g2a["enabled"]:
         f, test = n["gobiz_to_agency"], f"test-{n['agency_app']}-{env}.pdf" + (".pgp" if g2a["encrypted"] else "")
+        offer = agent_test_offer(req, "send", login + ([f"MOLB_PGP_FILE_ENCRYPTION_{code}_PUBLIC_KEY_BASE64"]
+                                                         if g2a["encrypted"] else []),
+                                 f"encrypt and upload `{test}` to `{f}` and list the folder")
         out.append(form(f"Step 8.2 — GoBiz to agency (`{f}`)", "your terminal, then the CFT portal", steps=[
+            *([offer] if offer else []),
             connect,
             *([f"Encrypt the guide's test.pdf with KEY 1's public key: `pbpaste | gpg --import -`, then "
                f"`gpg --encrypt -r <KEY 1 PGP key ID> --output {test} test.pdf`"] if g2a["encrypted"] else []),
@@ -669,8 +688,12 @@ def test_forms(req, n) -> list:
               if req["protocol"] == "HTTPS" else [])]))
     if a2g["enabled"]:
         f = n["agency_to_gobiz"]
+        offer = agent_test_offer(req, "receive", login + ([f"MOLB_SFTP_PGP_FILE_ENCRYPTION_{code}_RECEIVER_PRIVATE_KEY_BASE64"]
+                                                            if a2g["encrypted"] else []),
+                                 f"download the agency's file from `{f}`" + (" and decrypt it" if a2g["encrypted"] else ""))
         out.append(form(f"Step 8.3 — agency to GoBiz (`{f}`)", "your terminal", steps=[
-            f"Ask the agency to upload a test file to `{f}`", connect, f"`cd {f}` then `get <filename>`",
+            f"Ask the agency to upload a test file to `{f}`", *([offer] if offer else []), connect,
+            f"`cd {f}` then `get <filename>`",
             *([f"Decrypt: import the GoBiz private key (`MOLB_SFTP_PGP_FILE_ENCRYPTION_{code}_RECEIVER_PRIVATE_KEY_BASE64`, "
                "decrypted) with `pbpaste | base64 -d | gpg --import -`, then `gpg --decrypt <filename> > <filename>.pdf`"]
               if a2g["encrypted"] else [])]))
@@ -1963,6 +1986,17 @@ def secret_var(own: str, field: str, n: dict) -> str:
     return "AGENCY_" + re.sub(r"[^A-Z0-9]+", "_", field.upper())   # handed to the agency (guide Step 10)
 
 
+def evidence_lines(run: Path) -> list:
+    """The run's verification log (cft_evidence.py), one row per screenshot / recording set."""
+    log_path = run / "evidence" / "evidence.json"
+    if not log_path.is_file():
+        return [f"- none recorded yet: `cft_evidence.py capture {run} …` (agent checks) or `blur` (a person's screenshots)"]
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import cft_evidence  # noqa: E402  (imports cft_onboard lazily, so no cycle at load time)
+    return cft_evidence.rows_table(json.loads(log_path.read_text())) + [
+        "", "Files in `evidence/` (critical data blurred); unblurred originals in `evidence/raw/` are never attached."]
+
+
 def report_markdown(run: Path, req, plan, ids, calls, config_dir, recon=None) -> str:
     n, items = names_for(req, recon), ids["items"]
     dirs = req["directions"]
@@ -2010,6 +2044,7 @@ def report_markdown(run: Path, req, plan, ids, calls, config_dir, recon=None) ->
         lines.append(f"{i}. {mark} **{m['guide']}** — {m['what']}" + (f": {vals}" if vals else ""))
         for r in left:
             lines.append(f"   - record: `cft_onboard.py record {run} --name \"{r.split(':', 1)[1]}\" --id <ID>`")
+    lines += ["", "## Evidence (verification log)", ""] + evidence_lines(run)
     enc_path = run / "secrets.enc.json"
     lines += ["", "## Secrets", ""]
     if enc_path.exists():

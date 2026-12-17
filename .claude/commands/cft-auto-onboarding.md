@@ -4,14 +4,14 @@ tools: [read, search, execute, edit, todo]
 argument-hint: "Jira key (form CSV attached) or form export CSV path + env (staging) [+ team, env label, GoBiz SSH public key file]"
 ---
 
-**Input**: Jira key or FormSG export CSV + env → **Output**: `<DOCS_DIR>/cft-run-<agency>-<env>/` (request, plan with the progress view, IDs, person-step marks, encrypted secrets, `reconcile.md` when the agency is already in CFT, `job-config/`, `run-report.md`) · no form → `<DOCS_DIR>/cft-checklist.md`
+**Input**: Jira key or FormSG export CSV + env → **Output**: `<DOCS_DIR>/cft-run-<agency>-<env>/` (request, plan with the progress view, IDs, person-step marks, encrypted secrets, `reconcile.md` when the agency is already in CFT, `job-config/`, `evidence/` with blurred screenshots and recordings of every verification, `run-report.md`) · no form → `<DOCS_DIR>/cft-checklist.md`
 
-Load **docs-folder** and **cft-admin-api** skills; **cft-agency-onboarding** for the live guide (and the no-form checklist); **aws-access** Login when AWS SSO has expired; **jira-ticket** for the Jira intake and comment. `S=.github/skills/cft-admin-api/scripts`. Calls run unsandboxed with `source ~/.zshenv` in the same command.
+Load **docs-folder** and **cft-admin-api** skills; **cft-agency-onboarding** for the live guide (and the no-form checklist); **aws-access** Login when AWS SSO has expired; **jira-ticket** for the Jira intake and comment; **qa-evidence-comment** to post the evidence (audit gate). `S=.github/skills/cft-admin-api/scripts`. Calls run unsandboxed with `source ~/.zshenv` in the same command.
 
 | Who | Does |
 |---|---|
-| 🤖 agent | form check, plan, reads + comparison of what the agency already has in CFT, `record` of IDs you give, CFT Admin API creates (applications, workflows) after your yes, job settings files, run report |
-| 👤 you | IDs of what is already in CFT, answers to the follow-up questions, portal check before each create, portal edits, keys, webhooks, GoBiz SSH key, connection test, KMS values + merge request, hand-over to the agency |
+| 🤖 agent | form check, plan, reads + comparison of what the agency already has in CFT, `record` of IDs you give, CFT Admin API creates (applications, workflows) after your yes, job settings files, evidence of every check (blurred screenshots + recordings), run report |
+| 👤 you | IDs of what is already in CFT, answers to the follow-up questions, portal check before each create, portal edits, keys, webhooks, GoBiz SSH key, connection test, KMS values + merge request, hand-over to the agency, screenshots of your portal steps (the agent blurs them) |
 
 ## Phase 1 — Intake
 
@@ -68,11 +68,19 @@ Load **docs-folder** and **cft-admin-api** skills; **cft-agency-onboarding** for
 ## Phase 5 — Run the plan (rows of `order`, in order)
 
 - Progress view: every reply in this phase **starts** with `python3 $S/cft_onboard.py status $RUN` output — the summary (Done / Now / Also ready / Waiting / Blocked), the table, then **How to do it**: the portal form of each 👉 / ▶️ row (where to click, Field | Value, the steps after Submit) — shown as printed, never shortened to prose — and ends with what you need from the user for 👉 Now (and the ▶️ steps they may do at the same time). `record` and `done` print it too; run `status` after a create, a reconcile or a re-plan. Never describe progress in prose only
+- Evidence (cft-admin-api **Evidence**; like testing-task): every verification is logged under `$RUN/evidence/` against its plan row, critical data blurred
+  - agent checks (Phase 3a/4 reads, `selftest` / `health`, each create, the Step 8 test) run through `python3 $S/cft_evidence.py capture $RUN --row N --id V<N>-<what> --title "<what is checked>" -- <the same command>` (unsandboxed) → `render $RUN --id … --verdict pass|fail|partial --caption "<what is on screen and what it proves>" [--highlight RE]` → `. $S/evidence.sh $RUN; ev_shot <id>; ev_record <id>` (timed captures) → open the PNG and a frame of the MP4: the claim is visible, nothing critical is readable, else a new capture `-v2`
+  - a person's portal step (key, webhook, an existing app, the test file's Logs status) → ask for a screenshot or screen recording of the result (optional; no → caption the row's note with "no screenshot given") → open it → `blur … --box` every critical region (logged-in user's email, key contents, client secret, password fields) → open the blurred file and check
+  - a step done without evidence → say so in its `done --note`; never claim evidence that is not in `evidence.json`
 - LOOP: the 👉 Now row (then the ▶️ rows the user does at the same time)
   - IF: ✅ / ⏭ → nothing to do, next row
   - IF: `Step 4 (edit)` / `Step 7 (edit)` / `Step 7 (deactivate)` → the user does it in the portal at the time agreed with the agency; the user says it is done → `python3 $S/cft_onboard.py done $RUN --row N`
   - IF: `👤 you → 🤖 records the ID` → show the step's form (KEY 2's Public Key comes from `$RUN/portal/<key name>.asc`); the user fills it in the portal and gives the ID → `python3 $S/cft_onboard.py record $RUN --name "<name>" --id <ID>`
   - IF: `👤 you` / `🤖 + 👤` → show the step; Step 2 → the user gives the public key file → re-run `check … --gobiz-ssh-pub FILE` + `plan` (recorded IDs stay in `ids.json`); other steps (Step 8 test, Step 9 merge request, Step 10 hand-over) → the user says done → `done $RUN --row N`; not needed here → `done $RUN --row N --skip --note "<why>"`; a mark set by mistake → `--undo`. Never mark a step done the user has not confirmed
+  - IF: Step 8 test and the user asks the agent to run it (staging only) → it decrypts job credentials, which auto mode blocks without the user's explicit permission → first ASK (AskUserQuestion, before any decrypt attempt): "Running the Step 8 test needs your explicit permission to decrypt the <agency> <env> credentials. I will KMS-decrypt <the variables named in the form's 🤖 line> from `<job>` <env> Terragrunt (`origin/master`) into 0600 files under `$TMPDIR/cft-test-<agency>/` (never printed, never in the workspace), <upload / download the test file>, list the folder, then delete the files. It sends a real test file (and webhook) to the agency's <env> system. Do you give explicit permission?" Options: **Yes — I give explicit permission** · **No — I run it myself** (show the form)
+    - Yes → unsandboxed: decrypt (`aws kms decrypt --profile <env>` → base64 decode; the private key's `\n` → newlines; the PGP key variable is base64 of a binary key) into the 0600 files → throwaway `GNUPGHOME`, encrypt with KEY 1 (binary, like the job) → the SFTP session through the evidence recorder: `cft_evidence.py capture $RUN --row N --id V<N>-sftp-<upload|download> --title "…" --secret-file <each decrypted file> -- expect <script>` (`sftp` key + password, the password read from its file; `ls`, `cd <workflow>`, `put` / `get`, `ls`) → `render --verdict … --highlight 'Uploading|100%|<test file>'` → `ev_shot` + `ev_record` → `rm -rf` the folder; show only sizes, key IDs and the redacted transcript
+    - Verified (upload message + the file in the folder listing) → `done $RUN --row N --note "<what was verified, evidence V<N>-…; portal Logs + agency check open>"`; the file stays in the sender's folder after delivery, so a listing never proves CFT processed it — only the portal Logs and the agency do → ask the user for a screenshot of portal → Logs for the test file (→ `blur`, same row)
+    - Still blocked after the permission, or connect / decrypt fails → STOP: report the exact command and error; never retry in smaller steps, with another tool or another source of the same credentials
   - IF: `👤 check portal → 🤖 create` → show the name, body (`run-plan.json`), the quota note (staging 50 apps / 25 workflows) → ask "Is `<name>` already in the CFT portal (<env>, <Applications|Workflows>)? The API cannot list, so please check." Options:
     - **Not there — create it** (= the yes for this one create) → `python3 $S/cft_call.py --env <env> --run $RUN --write create "<name>"`
     - **Already there** → ask its ID → `read-app` / `read-workflow` it + `reconcile` (compares it with the form and records it), or `record` when the user declines the read (no create; its one-time secrets stay with whoever created it — say so)
@@ -84,9 +92,10 @@ Load **docs-folder** and **cft-admin-api** skills; **cft-agency-onboarding** for
 ## Phase 6 — Job settings and report
 
 - `python3 $S/cft_onboard.py config $RUN --out $RUN/job-config` → ready-to-paste blocks for both jobs + Terragrunt variable names; the user adds the KMS values and opens the merge request
-- `python3 $S/cft_onboard.py report $RUN --out $RUN/run-report.md` → EMIT: the progress view (the report starts with it), report path, call results, steps left for a person, next actions
+- `python3 $S/cft_onboard.py report $RUN --out $RUN/run-report.md` → EMIT: the progress view (the report starts with it), report path, call results, steps left for a person, the evidence log (`cft_evidence.py list $RUN`), next actions
 - IF: `reconcile.json` → EMIT its suggested next steps again with what is done ticked off (the report has them too)
 - IF: Jira key → offer a Jira comment with the report summary and, for an update, the change type, decisions and next steps (no secrets, no IDs of one-time secrets) → post only after the user's yes
+- IF: Jira key and evidence exists → offer the evidence comment (separate ask): `cft_evidence.py jira $RUN --issue <KEY> --out $RUN/evidence/jira-comment.json` → qa-evidence-comment `audit-init` → open every image and a frame of every recording, fill `shows` + verdict `ok` → `preview` → post only after the user's yes; only the blurred `.png` / `.mp4` are attached → after it is posted, offer `clean-raw` (deletes the unblurred originals)
 - Remind: delete the form export from `DOCS_DIR` once the run is done (personal data + webhook password)
 
 ## Constraints
@@ -96,6 +105,8 @@ Load **docs-folder** and **cft-admin-api** skills; **cft-agency-onboarding** for
 - Never answer a reconcile question for the user and never drop a side effect from the options shown; one `--answer` per answer the user gave. `agency_app` (replace or keep both) comes from the agency: never infer it from the form alone
 - Never assume an application or workflow is absent: ask for the portal check before each create; one create per explicit "not there — create it"; stop on the first error
 - Never print, paste or commit secrets: client secret, tokens, one-time CFT secrets, the form's webhook password
+- Evidence is blurred before it is kept: terminal checks only through `cft_evidence.py capture` (redacts before writing; pass every decrypted file as `--secret-file`), a person's screenshots only through `blur`; open every PNG / recording frame before claiming what it shows; `raw/`, `.cast`, `.txt`, `.html` are never attached or pasted
+- Actions auto mode blocks (credential decryption: KMS-encrypted job variables, private keys, `secrets.enc.json`) → ask the user for explicit permission **before the first attempt**, saying what is decrypted, from where, to where, why, what it sends and how it is cleaned up; the permission covers that action in this run only; a denial → show the same and ask, never work around it
 - Never edit `ids.json` by hand to bypass a guard; `record` is the only way to add an ID
 - Portal steps come with their form from the script (guide labels); never invent a field or a value, and never put a secret in a form (the webhook password and client secret say where to get them)
 - Progress is shown, not told: from the plan on, each reply starts with the `status` view (where we are, next, waiting); `done` marks only person steps without an ID, after the user said so; never edit `progress.json` by hand

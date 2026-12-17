@@ -57,6 +57,7 @@ PHASE = {  # titleBGColor, borderColor, label
     "BEFORE": ("#DFE1E6", "#6B778C", "BEFORE (default branch)"),
     "AFTER": ("#E3FCEF", "#36B37E", "AFTER (MR)"),
     "REG": ("#DEEBFF", "#4C9AFF", "Regression"),
+    "CHECK": ("#E3FCEF", "#36B37E", "Verification"),  # one-off checks with no BEFORE (cft-admin-api evidence)
 }
 RESULT = {"PASS": "(/) PASS", "FAIL": "(x) FAIL", "OLD": "(i) old behaviour confirmed",
           "REPRODUCED": "(i) bug reproduced", "NA": "(i) N/A", "BLOCKED": "(!) BLOCKED"}
@@ -106,8 +107,8 @@ def load(manifest: str, art: str) -> dict:
         if a.get("result", "").upper() in ("PASS", "FAIL") and not a.get("why"):
             die(f"{a.get('id')}: missing 'why' — say why the evidence proves (or disproves) the AC")
         for c in a["cases"]:
-            if c.get("phase") not in ("BEFORE", "AFTER"):
-                die(f"{a.get('id')}: case phase must be BEFORE|AFTER")
+            if c.get("phase") not in ("BEFORE", "AFTER", "CHECK"):
+                die(f"{a.get('id')}: case phase must be BEFORE|AFTER|CHECK")
             for k in ("title", "setup", "expected", "observed", "result"):
                 if not c.get(k):
                     die(f"{a.get('id')} · {c.get('title')}: case missing '{k}'")

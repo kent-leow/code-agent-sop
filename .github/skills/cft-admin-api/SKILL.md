@@ -11,7 +11,7 @@ metadata:
 
 # CFT Admin API
 
-**Input**: FormSG export CSV (`Response ID` header row, one response) + env [+ IDs of what the agency already has in CFT] → **Output**: run folder with `request.json`, `run-plan.json` / `run-plan.md` (progress view on top), `ids.json`, `progress.json`, `calls.jsonl`, `secrets.enc.json`, `existing/` + `reconcile.json` / `reconcile.md` (agency already in CFT), `job-config/`, `run-report.md`.
+**Input**: FormSG export CSV (`Response ID` header row, one response) + env [+ IDs of what the agency already has in CFT] → **Output**: run folder with `request.json`, `run-plan.json` / `run-plan.md` (progress view on top), `ids.json`, `progress.json`, `calls.jsonl`, `secrets.enc.json`, `existing/` + `reconcile.json` / `reconcile.md` (agency already in CFT), `job-config/`, `evidence/` (verification log: blurred screenshots + recordings), `run-report.md`.
 
 Driven by the `cft-auto-onboarding` command.
 
@@ -89,12 +89,13 @@ The PGP key ID goes in the key's tags (guide Step 5a), not in its name. `--set` 
 - CFT creates cannot be undone by the API and use quota. Never retry a create on your own; an `unknown` outcome is checked in the portal first.
 - Stop on the first error and report what was created so far (`ids.json`).
 - Secrets: the client secret goes only in the token request body from this machine. One-time secrets in create responses (`clientSecret`, `sftpClientPassword`) are encrypted inside the runner (RSA-OAEP, this run's key under `~/.cft-onboarding/<run>/key.pem`, 0600) and saved to `secrets.enc.json`. Never print, paste or commit plain secrets. The form's webhook password is never read into any output; the person creating the webhook types it into the portal.
+- **Explicit permission before decrypting credentials**: an agent that runs a step needing job credentials (Step 8 test: the agency's CFT SFTP private key, password and PGP key from the job's KMS-encrypted Terragrunt variables) asks the developer for explicit permission before the first attempt — what is decrypted, from where, to where (0600 files under `$TMPDIR`, never the workspace), why, what it sends, how it is cleaned up. Auto mode blocks the decrypt without it. The permission covers that one action in that run; a denial is reported and asked about, never worked around. Staging only.
 - **POC runner limit**: the short-lived CFT token is part of the ECS Exec command, so CloudTrail records it (valid about 10 minutes). Accepted for staging only. Production needs a proper runner (its own role, no token in the audit log) before `CFT_PROD_RUNNER_READY=1`.
 - The form export holds personal data (email) and the webhook password: keep it in the ticket folder only and delete it after the run.
 
 ## Scripts
 
-`S=.github/skills/cft-admin-api/scripts` — Python 3.9+ stdlib; `openssl` on this machine and in the runner; AWS CLI v2 + Session Manager plugin for calls.
+`S=.github/skills/cft-admin-api/scripts` — Python 3.9+ stdlib; `openssl` on this machine and in the runner; AWS CLI v2 + Session Manager plugin for calls; evidence screenshots, recordings and blur: agent-browser + ffmpeg from qa-evidence-testing `install.sh` (`~/.agent-browser/tools`).
 
 | Command | Does | Network |
 |---|---|---|
@@ -108,7 +109,13 @@ The PGP key ID goes in the key's tags (guide Step 5a), not in its name. `--set` 
 | `python3 $S/cft_onboard.py done <run> --row N [--skip --note TEXT] [--undo]` | Marks a person's step without an ID (Step 8 test, Step 9 merge request, Step 10 hand-over, portal edits) done, or skipped with a reason → `progress.json`; refuses CFT calls and steps with IDs (`record` / create only) and a step still waiting for others (unless `--skip`) | none |
 | `python3 $S/cft_onboard.py reconcile <run> [--answer QUESTION=OPTION]... [--set agency_app\|gobiz_to_agency\|agency_to_gobiz\|agency_key=NAME]... [--repo <monorepo> [--repo-ref REF]]` | The agency is already in CFT: compares `existing/` with the form → change type (`new-agency`, `new-team`, `update`, `already-onboarded`) and kind (protocol switch, zone change, second channel, new or dropped direction, encryption change, PGP key rotation, webhook change, inactive workflow); one question per difference (`agency_app`: `replace` / `parallel` / `keep`, see the section above) with options and side effects (follow-ups appear as answers come in; answers are kept); records what is reused into `ids.json` (source `existing`); optional repo check of the job settings (names only, never values); suggested next steps → `reconcile.json`, `reconcile.md`; rewrites the plan (reused items ✅, creates held while a question is open, portal edits of applications and workflows and deactivations as steps for a person) | none (git read for `--repo`) |
 | `python3 $S/cft_onboard.py config <run> --out <run>/job-config` | Ready-to-paste `application-<env>.yml` blocks for `molb-sftp-send-to-agency-job` / `molb-sftp-receive-from-agency-job` and the Terragrunt variable names (username = GoBiz app clientId; sensitive values from molb-util `npm run generate-terragrunt-config`) | none |
-| `python3 $S/cft_onboard.py report <run> --out <run>/run-report.md` | Request summary, call results and IDs, steps left for a person, where the encrypted secrets are, next actions | none |
+| `python3 $S/cft_onboard.py report <run> --out <run>/run-report.md` | Request summary, call results and IDs, steps left for a person, the **evidence log**, where the encrypted secrets are, next actions | none |
+| `python3 $S/cft_evidence.py capture <run> --row N --id ID --title T [--secret-file F]... [--mask RE]... -- CMD...` | Runs a verification command in a pseudo-terminal (unsandboxed) and keeps only its **redacted** output with real timing → `evidence/<id>.cast` + `.txt`; refuses and keeps nothing when a `--secret-file` value is still in the transcript; exit = the command's | the command's |
+| `python3 $S/cft_evidence.py import <run> --row N --id ID --title T --from FILE [--at UTC]` | Same for output captured earlier (no timing: screenshot only) | none |
+| `python3 $S/cft_evidence.py render <run> --id ID --verdict pass\|fail\|partial --caption TEXT [--highlight RE]` | Evidence card `evidence/html/<id>.html` (banner, plan row, when, exit, command, output with result lines highlighted, redacted spans as blurred chips that hold no data) + `<id>-replay.html` for a timed capture | none |
+| `. $S/evidence.sh <run>` → `ev_shot ID`, `ev_record ID`, `ev_close` | agent-browser (own headless session) → `evidence/<id>.png` (card) and `evidence/<id>.mp4` (replay, trimmed by qa-evidence-testing `trim_recording.py`) | none (local files) |
+| `python3 $S/cft_evidence.py blur <run> --row N --id ID --title T --caption TEXT --verdict V --src FILE (--box X,Y,W,H[,T0-T1]... \| --none WHY)` | A person's portal screenshot / screen recording: strong box blur over each box (ffmpeg) → `evidence/<id>.png\|.mp4`; the original moves to `evidence/raw/` | none |
+| `python3 $S/cft_evidence.py list <run>` · `jira <run> --issue KEY --out <run>/evidence/jira-comment.json` · `clean-raw <run>` | The log as a table · a qa-evidence-comment manifest (one section per plan row, `CHECK` panels) for its audit gate and publish · deletes the unblurred originals | none |
 
 Exit codes: 0 ok · 1 refused, usage or runner error · 2 form problems (`check`) · 3 CFT answered with an error (recorded).
 
@@ -125,8 +132,26 @@ Calls need **unsandboxed** execution (AWS SSO cache, network). AWS SSO expired �
 4. **Approve and create**, in plan order: show the step's body, then ask whether it is already in the portal (the API has no list operation). Not there → that answer is the yes → `create "<step>" --write`; already there → `record` its ID instead. Steps marked ⛔ or waiting for IDs are done by a person first (portal), then `record`ed before the dependent create.
 5. Stop on the first error; never retry a create on your own.
 6. **Job settings**: `config` → the user pastes them, adds the KMS values (molb-util) and opens the merge request.
-7. **Person steps**: the developer says a step without an ID is done → `done --row N` (`--skip --note WHY` when not needed).
-8. **Report**: `report` → `run-report.md` in the ticket folder is the run's record (starts with the progress view).
+7. **Person steps**: the developer says a step without an ID is done → `done --row N` (`--skip --note WHY` when not needed). The Step 8 form's 🤖 line offers the test to the agent; it runs only after the developer's explicit permission to decrypt the credentials (Safety), and `done --row N --note` says what was verified (upload + listing) and what stays open (portal Logs, the agency's check).
+8. **Report**: `report` → `run-report.md` in the ticket folder is the run's record (starts with the progress view; **Evidence** lists every verification).
+
+## Evidence (verification log)
+
+Like qa-evidence-testing: every verification of a run is kept as a screenshot (+ a recording when it has timing), tied to its plan row, with critical data blurred. Evidence id `V<row>-<what>` (`V7-sftp-upload`, `V2-read-app`); never overwritten — a redo gets `-v2`.
+
+| Verification | Who | Evidence |
+|---|---|---|
+| CFT Admin API reads and creates (`read-app`, `read-workflow`, `create`, `health`) | agent | `capture … -- python3 $S/cft_call.py …` → `render` → `ev_shot` (+ `ev_record`) |
+| Step 8 test (SFTP connect, upload / download, listing) | agent, after the explicit permission | `capture --secret-file <each decrypted file> -- expect …` → `render --highlight 'Uploading\|100%\|<test file>'` → `ev_shot` + `ev_record` |
+| A person's portal work (keys, webhooks, Logs status of the test file, an existing app) | person: screenshot or screen recording | `blur --box …` over every critical region → view the result |
+| Job settings deploy, agency confirmation | person / agency | screenshot → `blur`, or `⏭` with the reason in the caption |
+
+- **Critical data, always blurred / redacted**: private keys and key blocks, passwords and one-time secrets, client secrets, tokens (`Bearer`, JWT), AWS keys, KMS ciphertexts, PGP / SSH public key blobs, long base64, emails, NRIC, every value of a `--secret-file`. IDs, names, folder names, hostnames and timestamps stay readable (they are what the evidence proves)
+- Terminal output is redacted **before** anything is written: the raw output exists only in memory; the cards show a blurred chip with the kind (`password`, `private-key`), never the value under a blur
+- A person's screenshot: open it, find every critical region (email of the logged-in user, key contents, client secret, password fields, other agencies' items), `blur` each, then open the blurred file and check none is readable; `--none WHY` only when nothing on it is critical. The original stays in `evidence/raw/` until `clean-raw`, never attached
+- Recordings of terminal checks are replays of the captured output at its own timing (pauses over 0.8 s shortened), not screen captures: the caption says so; nothing is added
+- Verdict per evidence: `pass` (shows what the step needs), `partial` (shows part; the caption says what is still open, e.g. "portal Logs + agency check open"), `fail`
+- Jira: `jira` → qa-evidence-comment `audit-init` → open every image and a frame of every recording, fill `shows` + `ok` → `preview` → post only after the developer's yes. Only blurred `.png` / `.mp4` files are attached; `.cast`, `.txt`, `.html` and `raw/` never are
 
 ## Production switch (POC → active)
 

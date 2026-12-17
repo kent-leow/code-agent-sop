@@ -547,7 +547,12 @@ class JobSettingsAndReport(Base):
                     "| Webhook `nea-staging-webhook` | File Encrypt Failure, File Ready For Download |",
                     f"`sftp -i ~/.ssh/nea.staging.private {APP_ID}@sftp-pw.cft.stack.gov.sg`",
                     f"| Client Id | `{ulid('NEA')}` |", "| Hostname | https://api.in.cft.stack.gov.sg |",
-                    "`zip -e nea-https.staging.zip nea-https-credentials-details.staging.txt`"):
+                    "`zip -e nea-https.staging.zip nea-https-credentials-details.staging.txt`",
+                    "🤖 I can do this test for you (staging only), but it decrypts job credentials, so I need your "
+                    "explicit permission first. Say: «yes, decrypt the NEA staging credentials for the Step 8 test»",
+                    "`MOLB_INTERNET_CFT_NEA_PRIVATE_KEY`, `MOLB_INTERNET_CFT_NEA_PASSWORD`, "
+                    "`MOLB_PGP_FILE_ENCRYPTION_NEA_PUBLIC_KEY_BASE64` from `molb-sftp-send-to-agency-job` staging "
+                    "Terragrunt into 0600 files under `$TMPDIR`"):
             self.assertIn(row, md)
         self.assertNotIn(SECRET, md)
         self.assertNotIn(EMAIL, md)
@@ -1301,6 +1306,159 @@ class KeyHelpers(unittest.TestCase):
         self.assertEqual(self.m.pgp_key_id(f"-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n{new_format}\n"
                                            "-----END PGP PUBLIC KEY BLOCK-----"), want)
         self.assertIsNone(self.m.pgp_key_id(pgp_block()))               # truncated packet: no ID, no crash
+
+
+EVIDENCE = SCRIPTS / "cft_evidence.py"
+EV_COMMENT = ROOT / ".github" / "skills" / "qa-evidence-comment" / "scripts" / "evidence_comment.py"
+KMS_CT = "AQICAHh" + "B" * 70
+PEM = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ\n-----END OPENSSH PRIVATE KEY-----"
+
+
+class Evidence(Base):
+    """cft_evidence.py: verification log with critical data redacted before anything is written."""
+
+    def setUp(self):
+        super().setUp()
+        self.plan(response(), extra=("--gobiz-ssh-pub", CallPlan.gobiz_key(self)))
+        self.secret = self.dir / "pw"
+        self.secret.write_text("hunter2-super-secret\n")
+        self.ev = self.run_dir / "evidence"
+
+    def evidence(self, *args, timeout=30):
+        return subprocess.run([sys.executable, "-B", str(EVIDENCE), *args], capture_output=True, text=True,
+                              env=clean_env(), timeout=timeout)
+
+    def script(self, body: str) -> Path:
+        p = self.dir / "check.sh"
+        p.write_text(body)
+        return p
+
+    def capture(self, body: str, eid="V7-sftp-upload", *extra):
+        return self.evidence("capture", str(self.run_dir), "--row", "7", "--id", eid, "--title", "SFTP upload",
+                             "--secret-file", str(self.secret), *extra, "--", "bash", str(self.script(body)))
+
+    def log(self) -> dict:
+        return json.loads((self.ev / "evidence.json").read_text())
+
+    def ev_text(self) -> str:
+        return "".join(p.read_text(errors="replace") for p in self.ev.rglob("*") if p.is_file())
+
+    def test_capture_redacts_before_writing_and_keeps_exit_code(self):
+        r = self.capture(f"echo 'Connected as {APP_ID}@sftp-pw.cft.stack.gov.sg'\n"
+                         "echo 'login hunter2-super-secret password=topsecret99 mail kent@example.gov.sg S1234567D'\n"
+                         f"printf '%s\\n' '{PEM}'\necho '{KMS_CT}'\necho 'Authorization: Bearer abcdefghijkl.mnopqrstu'\n"
+                         "printf 'up  0%%\\r'; sleep 0.4; printf 'up 100%%\\n'\n"
+                         "echo '-rwxr--r-- 780 /gobiz-to-nea-https-stg/test-nea-https-staging.pdf.pgp'\nexit 3\n")
+        self.assertEqual(r.returncode, 3, r.stderr)
+        for raw in ("hunter2", "topsecret99", "kent@example", "S1234567D", "b3BlbnNz", KMS_CT, "abcdefghijkl"):
+            self.assertNotIn(raw, r.stdout + self.ev_text(), raw)
+        txt = (self.ev / "V7-sftp-upload.txt").read_text()
+        for kept in (f"{APP_ID}@sftp-pw.cft.stack.gov.sg", "up 100%", "/gobiz-to-nea-https-stg/test-nea-https-staging.pdf.pgp"):
+            self.assertIn(kept, txt)
+        self.assertNotIn("up  0%", txt)                                   # \r overwrote the progress line
+        it = self.log()["items"][0]
+        self.assertEqual((it["row"], it["exit"], it["kind"], it["timed"]), (7, 3, "terminal", True))
+        self.assertTrue(it["step"].startswith("Step 8: Test the connection"))
+        for kind in ("secret-file", "secret", "email", "nric", "private-key", "key-block-line", "kms-ciphertext", "token"):
+            self.assertIn(kind, it["redacted"])
+        self.assertNotIn(str(self.secret), it["command"])                  # only the file's name, never its path
+        cast = (self.ev / "V7-sftp-upload.cast").read_text().splitlines()
+        self.assertEqual(json.loads(cast[0])["version"], 2)
+        self.assertGreater(len(cast), 3)
+
+    def test_capture_refuses_a_secret_split_across_output_chunks(self):
+        r = self.capture("printf 'hunter2-su'; sleep 0.8; printf 'per-secret\\n'\n")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("nothing kept", r.stderr)
+        self.assertFalse((self.ev / "V7-sftp-upload.cast").exists())
+        self.assertFalse((self.ev / "evidence.json").exists())
+
+    def test_ids_are_unique_and_rows_must_exist(self):
+        self.assertEqual(self.capture("echo ok\n").returncode, 0)
+        r = self.capture("echo again\n")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("never overwritten", r.stderr)
+        r = self.evidence("capture", str(self.run_dir), "--row", "99", "--id", "V99-x", "--title", "x", "--", "true")
+        self.assertIn("the plan has rows 1..9", r.stderr)
+        r = self.evidence("capture", str(self.run_dir), "--row", "7", "--id", "bad id", "--title", "x", "--", "true")
+        self.assertIn("letters, digits", r.stderr)
+
+    def test_render_shows_blurred_chips_not_values_and_a_replay(self):
+        self.assertEqual(self.capture("echo 'pw hunter2-super-secret'; sleep 0.4; echo 'Uploading test.pdf.pgp'\n").returncode, 0)
+        r = self.evidence("render", str(self.run_dir), "--id", "V7-sftp-upload", "--verdict", "partial",
+                          "--caption", "Upload listed; portal Logs open", "--highlight", "Uploading")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        still = (self.ev / "html" / "V7-sftp-upload.html").read_text()
+        replay = (self.ev / "html" / "V7-sftp-upload-replay.html").read_text()
+        self.assertIn("PARTLY VERIFIED · SFTP upload", still)
+        self.assertIn("<span class='rk'>secret-file</span>", still)
+        self.assertIn("<div class='hl'>Uploading test.pdf.pgp</div>", still)
+        self.assertIn("Plan row #7", still)
+        self.assertIn("function start()", replay)
+        self.assertIn("end of capture", replay)
+        self.assertNotIn("hunter2", still + replay)
+        self.assertEqual(self.log()["items"][0]["verdict"], "partial")
+
+    def test_import_has_no_replay(self):
+        src = self.dir / "earlier.txt"
+        src.write_text("sftp> put test.pdf.pgp\nUploading test.pdf.pgp\nAQICA" + "x" * 50 + "\n")
+        r = self.evidence("import", str(self.run_dir), "--row", "7", "--id", "V7-imported", "--title", "earlier",
+                          "--from", str(src), "--at", "2026-12-17T07:51:00Z")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.evidence("render", str(self.run_dir), "--id", "V7-imported", "--verdict", "pass",
+                                       "--caption", "listed").returncode, 0)
+        self.assertFalse((self.ev / "html" / "V7-imported-replay.html").exists())
+        self.assertNotIn("AQICAxxxx", self.ev_text())
+
+    def test_blur_needs_boxes_and_builds_one_blur_per_box(self):
+        img = self.dir / "portal.png"
+        img.write_bytes(b"\x89PNG\r\n\x1a\n")
+        r = self.evidence("blur", str(self.run_dir), "--row", "3", "--id", "V3-key2", "--title", "KEY 2", "--caption", "c",
+                          "--verdict", "pass", "--src", str(img))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("--none WHY", r.stderr)
+        m = load("cft_evidence", EVIDENCE)
+        f = m.blur_filter([m.parse_box("10,20,100,30"), m.parse_box("0,0,40,40,1-2.5")], video=True)
+        self.assertEqual(f.count("boxblur="), 2)
+        self.assertIn("crop=100:30:10:20", f)
+        self.assertIn("enable='between(t,1.0,2.5)'", f)
+        self.assertTrue(f.endswith("[out]"))
+        with self.assertRaises(SystemExit):
+            m.parse_box("1,2,3")
+
+    def test_jira_manifest_and_report_list_the_evidence(self):
+        self.assertEqual(self.capture("echo 'Uploading test.pdf.pgp'\n").returncode, 0)
+        self.assertEqual(self.evidence("render", str(self.run_dir), "--id", "V7-sftp-upload", "--verdict", "partial",
+                                       "--caption", "Upload listed; portal Logs open").returncode, 0)
+        r = self.evidence("jira", str(self.run_dir), "--issue", "MOLBLT-7977", "--out", str(self.ev / "jira-comment.json"))
+        self.assertEqual(r.returncode, 2)                                  # no screenshot yet
+        (self.ev / "V7-sftp-upload.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+        self.assertEqual(self.evidence("attach", str(self.run_dir), "--id", "V7-sftp-upload",
+                                       "--file", str(self.ev / "V7-sftp-upload.png")).returncode, 0)
+        r = self.evidence("jira", str(self.run_dir), "--issue", "MOLBLT-7977", "--out", str(self.ev / "jira-comment.json"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        m = json.loads((self.ev / "jira-comment.json").read_text())
+        case = m["acs"][0]["cases"][0]
+        self.assertEqual((m["acs"][0]["id"], case["phase"], case["result"], m["verdict"]), ("Row 7", "CHECK", "PASS", "PASS"))
+        self.assertIn("partly verified: row 7 (Upload listed; portal Logs open)", m["verdict_note"])
+        self.assertEqual([e["file"] for e in case["evidence"]], ["V7-sftp-upload.png"])   # never .cast/.txt/.html
+        mf = str(self.ev / "jira-comment.json")
+        ec = [sys.executable, "-B", str(EV_COMMENT)]
+        subprocess.run(ec + ["audit-init", "--manifest", mf, "--art", str(self.ev)], capture_output=True, text=True, check=True)
+        audit = json.loads(Path(mf + ".audit.json").read_text())
+        for row in audit:
+            row.update(verdict="ok", shows="test")
+        Path(mf + ".audit.json").write_text(json.dumps(audit))
+        r = subprocess.run(ec + ["render", "--manifest", mf, "--art", str(self.ev)], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("Row 7 · Verification · SFTP upload", r.stdout)
+        rep = JobSettingsAndReport.report(self)
+        self.assertIn("## Evidence (verification log)", rep)
+        self.assertIn("| #7 | `V7-sftp-upload` SFTP upload | Upload listed; portal Logs open | partly verified | "
+                      "`V7-sftp-upload.png` |", rep)
+
+    def test_report_without_evidence_says_how_to_record_it(self):
+        self.assertIn("- none recorded yet: `cft_evidence.py capture", JobSettingsAndReport.report(self))
 
 
 if __name__ == "__main__":
