@@ -93,6 +93,11 @@ HTTPS_ALLOWED_EXT = "doc,docx,jpeg,jpg,pdf,png,xls,xlsx,dfx"    # guide Step 7, 
 HTTPS_MAX_SIZE = "1024MB"
 GOVTECH = "GovTech"
 SFTP_AUTH = "SSH Key AND Password"                              # guide Steps 3 and 4.1
+HTTPS_HOST = {"Internet": "https://api.cft.stack.gov.sg", "Intranet": "https://api.in.cft.stack.gov.sg"}  # Step 4.2
+SFTP_HOST = "sftp-pw.cft.stack.gov.sg"                         # guide Steps 3 and 8.1
+PORTAL = "https://portal.cft.stack.gov.sg"
+PGP_GUIDE = "https://developer.gobusiness.io/docs/guides/file-transfers/pgp-encryption/create-key-pair"
+ZIP_PASSWORD_CMD = "openssl rand 1000 | LC_ALL=C tr -dc 'a-zA-Z0-9' | head -c10 | tee >(pbcopy)"   # Step 10
 AGENCY_SSH = ("ssh-rsa",)                  # guide Step 4.1
 GOBIZ_SSH = ("ssh-ed25519", "ssh-rsa")     # molb-util generate-gobiz-ssh-key makes ed25519
 
@@ -565,10 +570,191 @@ def build_plan(req: dict, rec=None) -> dict:
     for i, s in enumerate(steps, 1):
         s["id"] = i
         s["needs"] = [] if s.get("existing") else sorted({r for r in find_refs(s["body"]) if r not in produced})
+    for s in steps:
+        s["forms"] = call_forms(req, s, n)
     manual = manual_steps(req, n, dec, steps)
     return {"schema": SCHEMA, "env": req["env"], "agency": req["agency"], "team": req["team"],
             "steps": steps, "manual": manual, "order": plan_order(steps, manual)}
 
+
+# ---------------------------------------------------------------- portal forms (guide field labels and values)
+# Each step carries the portal page, the fields to fill with their values (labels as in the guide) and what to do
+# after Submit. A value may hold «id:kind:name»: replaced by the recorded ID when the plan is shown.
+
+RECORD_THEN = "Open the new item and copy its ID (26 characters) → give it to me (I run `record`)"
+
+
+def portal_at(env: str, menu: str, button: str = "") -> str:
+    return f"CFT portal ({PORTAL}) → {menu} → Project Selection: the {env} project" + (f" → {button}" if button else "")
+
+
+def form(title, where, fields=(), steps=(), record=None) -> dict:
+    f = {"title": title, "where": where, "fields": [list(x) for x in fields], "steps": list(steps)}
+    if record:
+        f["record"] = record
+    return f
+
+
+def agency_key_file(k2: str) -> str:
+    """The agency's PGP public key from the form, written by `plan` for pasting into KEY 2 (public, not a secret)."""
+    return f"portal/{k2}.asc"
+
+
+def key_forms(req, n, direction) -> list:
+    env, kid = req["env"], req.get("agency_pgp_key_id")
+    where = portal_at(env, "Keys", "Create Key")
+    import_id = "Copy the generated public key, run `pbpaste | gpg --import -` and add the key ID it prints as a second Key Tag"
+    if direction == "gobiz_to_agency":
+        k1, k2 = n["key_gobiz_to_agency_decrypt"], n["key_gobiz_to_agency_encrypt"]
+        return [
+            form(f"KEY 1 `{k1}`", where, [("Key Name", f"`{k1}`"), ("Key Type", "Sender"),
+                                          ("Encryption Standard", "PGP"), ("Key Expiry Date", "leave at 1 year"),
+                                          ("Key Tags", f"`{n['key_tag_gobiz_to_agency']}`")],
+                 ["Submit", import_id, RECORD_THEN], "key:" + k1),
+            form(f"KEY 2 `{k2}`", where, [
+                ("Key Name", f"`{k2}`"), ("Key Type", "Receiver"), ("Encryption Standard", "PGP"),
+                ("Rotate By, Rotation Reminder", "only if the agency's key expires (`gpg --show-keys "
+                 f"{agency_key_file(k2)}` shows `[expires: …]`): Rotate By = that date, Rotation Reminder = 1 Month(s); "
+                 "else leave them"),
+                ("Key Tags", f"`{n['key_tag_gobiz_to_slug']}` and " + (f"`{kid}`" if kid else "the agency key's PGP key ID")),
+                ("Public Key", f"paste all of `{agency_key_file(k2)}` (the agency's key from the form)")],
+                 ["Submit", RECORD_THEN], "key:" + k2)]
+    k3, k4, tag = n["key_agency_to_gobiz_decrypt"], n["key_agency_to_gobiz_encrypt"], n["key_tag_agency_to_gobiz"]
+    return [
+        form(f"KEY 3 `{k3}`", where, [("Key Name", f"`{k3}`"), ("Key Type", "Sender"), ("Encryption Standard", "PGP"),
+                                      ("Key Expiry Date", "leave at 1 year"), ("Key Tags", f"`{tag}`")],
+             ["Submit", import_id, RECORD_THEN], "key:" + k3),
+        form(f"KEY 4 `{k4}`", where, [("Key Name", f"`{k4}`"), ("Key Type", "Receiver"), ("Encryption Standard", "PGP"),
+                                      ("Key Expiry Date", "leave at 1 year"),
+                                      ("Key Tags", f"`{tag}` and the new GoBiz key's PGP key ID"),
+                                      ("Public Key", "output of `gpg --armor --export <key ID>` of the new GoBiz key")],
+             [f"Before: generate the GoBiz PGP key pair ({PGP_GUIDE}): ECC (sign and encrypt), valid `0` (no expiry), "
+              f"name and comment `{n['gobiz_pgp_key_name']}`, no passphrase",
+              "Submit", "Keep the private key for the receive job settings (Step 9, KMS-encrypted)", RECORD_THEN],
+             "key:" + k4)]
+
+
+def webhook_form(req, n) -> dict:
+    name = n["webhook_agency"]
+    return form(f"Webhook `{name}`", portal_at(req["env"], "Webhooks", "Create Webhook"),
+                [("Webhook Name", f"`{name}`"), ("Webhook URL", f"`{req['webhook']['url']}`"),
+                 ("Password", f"the webhook password from the form export — {WEBHOOK_PASSWORD_NOTE}"),
+                 ("Zone", f"{req['zone']} (same as the agency application)")],
+                ["Submit", RECORD_THEN], "webhook:" + name)
+
+
+def lookup_form(req, name) -> dict:
+    return form(f"Webhook `{name}` (GoBiz, already in CFT)", portal_at(req["env"], "Webhooks"),
+                [("Find", f"`{name}`")], ["Open it and copy its ID → give it to me (I run `record`)"], "webhook:" + name)
+
+
+def test_forms(req, n) -> list:
+    env, code = req["env"], req["agency"]["code"]
+    lo, out = code.lower(), []
+    connect = (f"Connect as `{n['gobiz_app']}`: `sftp -i ~/.ssh/{lo}.{env}.private «id:app:{n['gobiz_app']}»@{SFTP_HOST}` "
+               f"(username = the GoBiz app's ID; `chmod 0600` the key; no key file → decrypt "
+               f"`MOLB_INTERNET_CFT_{code}_PRIVATE_KEY`, and the password `MOLB_INTERNET_CFT_{code}_PASSWORD`, from the "
+               "job settings); you should see the workflow folders")
+    g2a, a2g = req["directions"]["gobiz_to_agency"], req["directions"]["agency_to_gobiz"]
+    if g2a["enabled"]:
+        f, test = n["gobiz_to_agency"], f"test-{n['agency_app']}-{env}.pdf" + (".pgp" if g2a["encrypted"] else "")
+        out.append(form(f"Step 8.2 — GoBiz to agency (`{f}`)", "your terminal, then the CFT portal", steps=[
+            connect,
+            *([f"Encrypt the guide's test.pdf with KEY 1's public key: `pbpaste | gpg --import -`, then "
+               f"`gpg --encrypt -r <KEY 1 PGP key ID> --output {test} test.pdf`"] if g2a["encrypted"] else []),
+            f"`cd {f}` then `put {test}`; check the upload message",
+            f"{portal_at(env, 'Logs')} → Filter Workflows by → Workflow Name `{f}` → find `{test}` and its status",
+            *(["Ask the agency to confirm their webhook received the CFT calls"] if req["webhook"]["wanted"] else []),
+            *([f"The agency downloads the file over HTTPS ({HTTPS_HOST[req['zone']]}) with the credentials of Step 10"]
+              if req["protocol"] == "HTTPS" else [])]))
+    if a2g["enabled"]:
+        f = n["agency_to_gobiz"]
+        out.append(form(f"Step 8.3 — agency to GoBiz (`{f}`)", "your terminal", steps=[
+            f"Ask the agency to upload a test file to `{f}`", connect, f"`cd {f}` then `get <filename>`",
+            *([f"Decrypt: import the GoBiz private key (`MOLB_SFTP_PGP_FILE_ENCRYPTION_{code}_RECEIVER_PRIVATE_KEY_BASE64`, "
+               "decrypted) with `pbpaste | base64 -d | gpg --import -`, then `gpg --decrypt <filename> > <filename>.pdf`"]
+              if a2g["encrypted"] else [])]))
+    return out
+
+
+def config_form(req) -> dict:
+    return form("Job settings", "molb-monorepo (merge request)", steps=[
+        "I write the ready-to-paste blocks: `cft_onboard.py config <run> --out <run>/job-config`",
+        "Paste each block from `job-config/` into the file it names",
+        "Add the KMS-encrypted values with molb-util `npm run generate-terragrunt-config` (never plain text)",
+        "Open the merge request and deploy; tell me when it is done"])
+
+
+def handover_form(req, n) -> dict:
+    env, slug, app = req["env"], n["agency_app"], n["agency_app"]
+    a2g = req["directions"]["agency_to_gobiz"]
+    key_file = f"{req['agency']['code'].lower()}-to-gobiz-encryption-public-key.{env}.pgp.asc"
+    if req["protocol"] == "HTTPS":
+        cred = f"{slug}-credentials-details.{env}.txt" if slug.endswith("-https") else f"{slug}-https-credentials-details.{env}.txt"
+        zipf = cred.replace("-credentials-details", "").replace(".txt", ".zip")
+        fields = [("Client Id", f"`«id:app:{app}»`"),
+                  ("Client Secret", "decrypt from `secrets.enc.json` into a variable (run-report.md → Secrets, "
+                                    "`AGENCY_CLIENTSECRET`) and write it into the file only — never into chat"),
+                  ("Hostname", HTTPS_HOST[req["zone"]]),
+                  ("Upload Folder (workflowID)", f"`{n['agency_to_gobiz']}`" if a2g["enabled"] else "— (no agency to GoBiz)"),
+                  ("Download Folder (workflowID)", f"`{n['gobiz_to_agency']}`"
+                   if req["directions"]["gobiz_to_agency"]["enabled"] else "— (no GoBiz to agency)")]
+        files = [cred]
+    else:
+        cred = f"{slug}-ssh-account-details.{env}.txt"
+        zipf = f"{slug}-sftp.{env}.zip"
+        fields = [("SFTP username and password", f"of `{app}`, noted when it was created (one-time password)")]
+        files = [cred]
+    if a2g["encrypted"]:
+        files.append(key_file)
+    steps = [f"Write `{cred}` with the fields above"]
+    if a2g["encrypted"]:
+        steps.append(f"{portal_at(env, 'Keys')} → `{n['key_agency_to_gobiz_decrypt']}` → copy its public key into `{key_file}`")
+    steps += [f"Zip password: `{ZIP_PASSWORD_CMD}`", f"`zip -e {zipf} {' '.join(files)}`",
+              "Attach the zip to the Jira card; send the password over Slack, not in Jira",
+              *(["Point the agency to the CFT curl guide to test the endpoint "
+                 "(https://docs.developer.tech.gov.sg/docs/cft-user-guide/integrations/testing-with-curl)"]
+                if req["protocol"] == "HTTPS" else [])]
+    return form(f"Hand-over zip `{zipf}`", "your machine, then Jira and Slack", fields, steps)
+
+
+def call_forms(req, s, n) -> list:
+    """Create rows: the portal check, then what the create sends in the portal's words (for a check by eye)."""
+    env, b = req["env"], s["body"]
+    menu = "Applications" if s["kind"] == "app" else "Workflows"
+    check = form(f"Portal check `{s['name']}`", portal_at(env, menu), [("Find", f"`{s['name']}`")],
+                 ["Not there → tell me \"not there — create it\" (I create it through the Admin API)",
+                  "Already there → give me its ID (I read it and compare it with the form; no create)"])
+    refname = lambda r: f"`{r['$ref'].split(':', 1)[1]}`"
+    if s["kind"] == "app":
+        f = [("Application Name", f"`{b['appName']}`"), ("Application Zone", b["appZone"]),
+             ("Application Type", b["appType"])]
+        if "sftpClientAuth" in b:
+            f += [("SFTP Client Authentication Method", "SSH Key and Password"),
+                  ("SSH Public Key", "the GoBiz key from Step 2" if b["appName"] == n["gobiz_app"]
+                   else "the agency's SSH key from the form"), ("SSH Public Key (backup)", "leave blank")]
+        if b.get("httpsspa") is False:
+            f.append(("This is a Single-Page Application", "never tick it"))
+        then = ["One-time credentials are shown once: the create keeps them encrypted in `secrets.enc.json`"]
+    else:
+        md, pc = b["metadata"], b.get("policyConfig", {})
+        f = [("Workflow Name", f"`{b['workflowName']}`"), ("Use Vanity ID", "ticked"),
+             ("Workflow Vanity ID", f"`{b['vanityId']}`"), ("Sender Application", refname(b["senderApp"]["appId"])),
+             ("Receiver Application", refname(b["receiverApp"]["appId"]))]
+        if "allowedFileExt" in pc:
+            f.append(("Allowed File Extensions", f"`{pc['allowedFileExt']}` (file size limit {pc['allowedFileSize']})"))
+        f += [("Metadata", f"Sender Agency {md['sender_agency']}, Receiver Agency {md['receiver_agency']}, "
+                           "Workflow Type Inter-agency"),
+              ("Data Types", f"Structured XLSX, XLS; Others `{md['others_data_types']}`"),
+              ("Workflow Description", f"`{md['description']}`")]
+        if "senderDecrypt" in pc:
+            f += [("Enable sender decryption", f"ticked, PGP, key {refname(pc['senderDecrypt']['keyId'])}"),
+                  ("Enable receiver encryption", f"ticked, PGP, key {refname(pc['receiverEncrypt']['keyId'])}, "
+                                                 "Format Binary")]
+        f += [(f"Webhook {refname(h['webhookId'])}", ", ".join(h["eventSubs"])) for h in b["webhooks"]]
+        then = []
+    return [check, form(f"What the create sends (portal labels) — `{s['name']}`", "for a check by eye after the create",
+                        f, then)]
 
 def manual_steps(req, n, dec=None, steps=()) -> list:
     dec = dec or {}
@@ -595,7 +781,7 @@ def manual_steps(req, n, dec=None, steps=()) -> list:
             f"+ its PGP key ID); KEY 2 `{k2}` (Receiver, PGP, paste the agency's public key from the form, tags "
             f"`{n['key_tag_gobiz_to_slug']}` + the agency key's PGP key ID"
             + (f" `{req['agency_pgp_key_id']}`" if req.get("agency_pgp_key_id") else "") + "). Record each key ID." + reuse),
-            "values": [k1, k2], "record": ["key:" + k1, "key:" + k2]})
+            "values": [k1, k2], "record": ["key:" + k1, "key:" + k2], "forms": key_forms(req, n, "gobiz_to_agency")})
     if req["directions"]["agency_to_gobiz"]["encrypted"]:
         k3, k4 = n["key_agency_to_gobiz_decrypt"], n["key_agency_to_gobiz_encrypt"]
         m.append({"guide": "Step 5b", "what": (
@@ -603,15 +789,17 @@ def manual_steps(req, n, dec=None, steps=()) -> list:
             f"+ its PGP key ID). Generate the GoBiz PGP key pair (ECC sign and encrypt, no expiry, no passphrase, "
             f"name `{n['gobiz_pgp_key_name']}`), then KEY 4 `{k4}` (Receiver, PGP, paste that public key, tags "
             f"`{n['key_tag_agency_to_gobiz']}` + its PGP key ID). Record each key ID." + reuse),
-            "values": [k3, k4], "record": ["key:" + k3, "key:" + k4]})
+            "values": [k3, k4], "record": ["key:" + k3, "key:" + k4], "forms": key_forms(req, n, "agency_to_gobiz")})
     if req["webhook"]["wanted"]:
         m.append({"guide": "Step 6", "what": f"Create the agency webhook in the portal (zone {req['zone']}) with the URL "
                   "from the form and the password from the form export, then record its ID",
-                  "values": [n["webhook_agency"], req["webhook"]["url"]], "record": ["webhook:" + n["webhook_agency"]]})
+                  "values": [n["webhook_agency"], req["webhook"]["url"]], "record": ["webhook:" + n["webhook_agency"]],
+                  "forms": [webhook_form(req, n)]})
     if "workflow" in creates:
         gobiz_hooks = [n["webhook_notification"]] + ([n["webhook_consumer"]] if req["directions"]["agency_to_gobiz"]["enabled"] else [])
         m.append({"guide": "Step 7a", "what": "Look up the IDs of the GoBiz webhooks in the portal and record them",
-                  "values": gobiz_hooks, "record": ["webhook:" + h for h in gobiz_hooks]})
+                  "values": gobiz_hooks, "record": ["webhook:" + h for h in gobiz_hooks],
+                  "forms": [lookup_form(req, h) for h in gobiz_hooks]})
     for e in dec.get("edits") or []:
         m.append({"guide": "Step 7 (edit)", "what": f"In the CFT portal, edit workflow `{e['workflow']}` (`{e['id']}`): "
                   + "; ".join(e["fixes"]) + " (the Admin API cannot update workflows; agree the time with the agency)",
@@ -619,12 +807,14 @@ def manual_steps(req, n, dec=None, steps=()) -> list:
     for x in dec.get("deactivate") or []:
         m.append({"guide": "Step 7 (deactivate)", "what": f"In the CFT portal, deactivate workflow `{x['workflow']}` "
                   f"(`{x['id']}`), then remove its folder from the {x['job']} settings", "values": []})
-    m.append({"guide": "Step 8", "what": "Test the connection and a file transfer with the agency", "values": []})
+    m.append({"guide": "Step 8", "what": "Test the connection and a file transfer with the agency", "values": [],
+              "forms": test_forms(req, n)})
     kept = [d for d in DIRS if req["directions"][d]["enabled"] and f"workflow:{n[d]}" in have]
     m.append({"guide": "Step 9", "who": "agent+person", "what": "The agent writes the job settings (cft_onboard.py "
               "config); you add the KMS-encrypted values (molb-util onboarding tool) and open the merge request"
               + (f". Existing workflow folder(s) {', '.join(f'`{n[d]}`' for d in kept)} stay: if the repo already "
-                 "has them (reconcile.md), nothing changes for them" if kept else ""), "values": []})
+                 "has them (reconcile.md), nothing changes for them" if kept else ""), "values": [],
+              "forms": [config_form(req)]})
     if app_edit:
         m.append({"guide": "Step 10", "what": f"Pass the new {req['app_type']} account details of {app_edit['app']} "
                   "(from the portal edit) to the agency in a password-protected zip", "values": []})
@@ -634,7 +824,7 @@ def manual_steps(req, n, dec=None, steps=()) -> list:
     else:
         m.append({"guide": "Step 10", "what": "Pass the account details to the agency in a password-protected zip"
                   + (f" (second channel `{n['agency_app']}`; {dec['old_app']} stays as it is)"
-                     if dec.get("channel") == "parallel" else ""), "values": []})
+                     if dec.get("channel") == "parallel" else ""), "values": [], "forms": [handover_form(req, n)]})
     for x in m:
         x.setdefault("who", "person")
     return m
@@ -684,7 +874,7 @@ def plan_markdown(req, plan, ids=None, rec=None, marks=None) -> str:
                   + " — comparison, questions and next steps in `reconcile.md`.", ""]
         if rec.get("pending"):
             lines += [f"> ⛔ No create until these are answered: {', '.join(f'`{p}`' for p in rec['pending'])}.", ""]
-    lines += progress_markdown(plan, ids, marks)
+    lines += progress_markdown(plan, ids, marks, details="all")
     if any("senderDecrypt" in s["body"].get("policyConfig", {}) for s in plan["steps"]):
         lines += ["", "> Encrypted workflows set `sensitive=yes`, `scanbypass=no` so CFT accepts the key settings "
                   "(API spec; the guide does not mention it). Check the first created workflow in the portal."]
@@ -806,8 +996,39 @@ def still_needed(r) -> str:
     return "you tell me it is done (`done --row N`)"
 
 
-def progress_markdown(plan, ids=None, marks=None) -> list:
+def fill_ids(text: str, items: dict) -> str:
+    """«id:kind:name» → the recorded ID, or a placeholder until it exists."""
+    def one(m):
+        own = m.group(1)
+        got = (items.get(own) or {}).get("id")
+        return got or f"<ID of {own.split(':', 1)[1]} once it exists>"
+    return re.sub(r"«id:([a-z]+:[^»]+)»", one, text)
+
+
+def open_forms(r) -> list:
+    """The forms still to fill for a row: a step that records IDs drops the forms of IDs already recorded."""
+    fs = (r.get("call") or r.get("manual") or {}).get("forms") or []
+    left = r.get("left")
+    return [f for f in fs if left is None or not f.get("record") or f["record"] in left]
+
+
+def forms_markdown(r, items) -> list:
+    cell = lambda v: fill_ids(str(v), items).replace("|", "\\|")
+    status = ("👉 now" if r["now"] else STATE_TEXT[r["state"]].split(" {")[0])
+    lines = [f"### #{r['n']} · {status} · {row_title(r)}", ""]
+    for f in open_forms(r):
+        lines += [f"**{f['title']}** — {f['where']}", ""]
+        if f["fields"]:
+            lines += ["| Field | Value |", "|---|---|"] + [f"| {cell(k)} | {cell(v)} |" for k, v in f["fields"]] + [""]
+        lines += [f"{i}. {fill_ids(t, items)}" for i, t in enumerate(f["steps"], 1)] + ([""] if f["steps"] else [])
+    return lines
+
+
+def progress_markdown(plan, ids=None, marks=None, details="active") -> list:
+    """Summary, plan table and the portal forms: `active` = the rows to do now (👉 + ▶️), `all` = every row
+    not finished yet (run-plan.md)."""
     rows = progress_rows(plan, ids, marks)
+    items = (ids or {}).get("items") or {}
     fin = [r for r in rows if r["state"] in FINISHED]
     now = next((r for r in rows if r["now"]), None)
     ready = [r for r in rows if r["state"] in ACTIVE and not r["now"]]
@@ -837,16 +1058,36 @@ def progress_markdown(plan, ids=None, marks=None) -> list:
         if "call" in r:
             s = r["call"]
             who = "—" if st in FINISHED else WHO["call"]
+            got = (items.get(r["key"]) or {}).get("id")
             action = (f"Reuse {s['kind']} `{s['name']}` (`{s['existing']}`), already in CFT" if s.get("existing")
+                      else f"Reuse {s['kind']} `{s['name']}` (`{got}`), already in the portal" if st == "recorded"
+                      else f"Created {s['kind']} `{s['name']}` (`{got}`)" if st == "created"
                       else f"Create {s['kind']} `{s['name']}` ({short_settings(s)})")
         else:
             m = r["manual"]
             who = "—" if st in FINISHED else WHO["record"] if m.get("record") else WHO[m["who"]]
             vals = "; ".join(f"`{v}`" for v in m["values"])
-            action = (m["what"].rstrip(".") + f": {vals}") if vals else m["what"]
+            fs = open_forms(r) if st not in FINISHED else []
+            action = ("; ".join(f["title"] for f in fs) + f" — form in #{r['n']} below" if fs
+                      else (m["what"].rstrip(".") + f": {vals}") if vals else m["what"])
         guide = r["call"]["guide"] if "call" in r else r["manual"]["guide"]
         lines.append(f"| {r['n']} | {status} | {who} | {guide} | {action} | {still_needed(r)} |")
+    show = [r for r in rows if r["state"] not in FINISHED and (details == "all" or r["state"] in ACTIVE)
+            and open_forms(r)]
+    if show:
+        lines += ["", "## How to do it" + (" (the steps to do now)" if details == "active" else ""), ""]
+        for r in show:
+            lines += forms_markdown(r, items)
     return lines
+
+
+def write_portal_files(run: Path, req, rec=None):
+    """The agency's PGP public key from the form, ready to paste into KEY 2 (public key; never a secret)."""
+    pgp = req.get("agency_pgp_public_key")
+    if pgp and req["directions"]["gobiz_to_agency"]["encrypted"]:
+        f = run / agency_key_file(names_for(req, rec)["key_gobiz_to_agency_encrypt"])
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(pgp if pgp.endswith("\n") else pgp + "\n")
 
 
 def refresh_plan_md(run: Path, req, plan, ids) -> str:
@@ -908,6 +1149,7 @@ def cmd_plan(a):
     out.mkdir(parents=True, exist_ok=True)
     (out / "run-plan.json").write_text(json.dumps(plan, indent=2) + "\n")
     (out / "run-plan.md").write_text(plan_markdown(req, plan, ids, rec, load_marks(out)))
+    write_portal_files(out, req, rec)
     if rec:
         print(f"using reconcile.json: {rec['change_type']}" + (f", open: {', '.join(rec['pending'])}" if rec["pending"] else ""))
     blocked = sum(1 for s in plan["steps"] if s.get("blocked"))
@@ -1592,6 +1834,7 @@ def cmd_reconcile(a):
     plan = build_plan(req, rec)
     (run / "run-plan.json").write_text(json.dumps(plan, indent=2) + "\n")
     (run / "run-plan.md").write_text(plan_markdown(req, plan, ids, rec, load_marks(run)))
+    write_portal_files(run, req, rec)
     print(f"OK: {rec['change_type']}" + (f" ({', '.join(rec['kinds'])})" if rec["kinds"] else "")
           + f" -> {run / 'reconcile.md'}; plan updated")
     print(f"open questions: {', '.join(rec['pending'])}" if rec["pending"] else "no open questions")

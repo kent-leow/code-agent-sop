@@ -67,11 +67,11 @@ Load **docs-folder** and **cft-admin-api** skills; **cft-agency-onboarding** for
 
 ## Phase 5 — Run the plan (rows of `order`, in order)
 
-- Progress view: every reply in this phase **starts** with `python3 $S/cft_onboard.py status $RUN` output — the summary (Done / Now / Also ready / Waiting / Blocked) then the table — and ends with what you need from the user for 👉 Now (and the ▶️ steps they may do at the same time). `record` and `done` print it too; run `status` after a create, a reconcile or a re-plan. Never describe progress in prose only
+- Progress view: every reply in this phase **starts** with `python3 $S/cft_onboard.py status $RUN` output — the summary (Done / Now / Also ready / Waiting / Blocked), the table, then **How to do it**: the portal form of each 👉 / ▶️ row (where to click, Field | Value, the steps after Submit) — shown as printed, never shortened to prose — and ends with what you need from the user for 👉 Now (and the ▶️ steps they may do at the same time). `record` and `done` print it too; run `status` after a create, a reconcile or a re-plan. Never describe progress in prose only
 - LOOP: the 👉 Now row (then the ▶️ rows the user does at the same time)
   - IF: ✅ / ⏭ → nothing to do, next row
   - IF: `Step 4 (edit)` / `Step 7 (edit)` / `Step 7 (deactivate)` → the user does it in the portal at the time agreed with the agency; the user says it is done → `python3 $S/cft_onboard.py done $RUN --row N`
-  - IF: `👤 you → 🤖 records the ID` → show the step; the user does it in the portal and gives the ID → `python3 $S/cft_onboard.py record $RUN --name "<name>" --id <ID>`
+  - IF: `👤 you → 🤖 records the ID` → show the step's form (KEY 2's Public Key comes from `$RUN/portal/<key name>.asc`); the user fills it in the portal and gives the ID → `python3 $S/cft_onboard.py record $RUN --name "<name>" --id <ID>`
   - IF: `👤 you` / `🤖 + 👤` → show the step; Step 2 → the user gives the public key file → re-run `check … --gobiz-ssh-pub FILE` + `plan` (recorded IDs stay in `ids.json`); other steps (Step 8 test, Step 9 merge request, Step 10 hand-over) → the user says done → `done $RUN --row N`; not needed here → `done $RUN --row N --skip --note "<why>"`; a mark set by mistake → `--undo`. Never mark a step done the user has not confirmed
   - IF: `👤 check portal → 🤖 create` → show the name, body (`run-plan.json`), the quota note (staging 50 apps / 25 workflows) → ask "Is `<name>` already in the CFT portal (<env>, <Applications|Workflows>)? The API cannot list, so please check." Options:
     - **Not there — create it** (= the yes for this one create) → `python3 $S/cft_call.py --env <env> --run $RUN --write create "<name>"`
@@ -97,5 +97,6 @@ Load **docs-folder** and **cft-admin-api** skills; **cft-agency-onboarding** for
 - Never assume an application or workflow is absent: ask for the portal check before each create; one create per explicit "not there — create it"; stop on the first error
 - Never print, paste or commit secrets: client secret, tokens, one-time CFT secrets, the form's webhook password
 - Never edit `ids.json` by hand to bypass a guard; `record` is the only way to add an ID
+- Portal steps come with their form from the script (guide labels); never invent a field or a value, and never put a secret in a form (the webhook password and client secret say where to get them)
 - Progress is shown, not told: from the plan on, each reply starts with the `status` view (where we are, next, waiting); `done` marks only person steps without an ID, after the user said so; never edit `progress.json` by hand
 - Job settings are files only: no repo change, no merge request from this command

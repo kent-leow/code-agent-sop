@@ -444,7 +444,7 @@ class JobSettingsAndReport(Base):
     def status(self) -> str:
         r = self.onboard("status", str(self.run_dir))
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn(r.stdout, (self.run_dir / "run-plan.md").read_text())   # same view in the file
+        self.assertIn(r.stdout.split("## How to do it")[0], (self.run_dir / "run-plan.md").read_text())  # same view
         return r.stdout
 
     def done(self, row, *extra):
@@ -463,7 +463,8 @@ class JobSettingsAndReport(Base):
 
         out = self.record("gobiz (nea)", APP_ID).stdout          # record refreshes the progress
         self.assertIn("| ✅ Done | #1 Reuse app `gobiz (nea)` |", out)
-        self.assertIn("| 1 | ✅ recorded | — | Step 3 |", (self.run_dir / "run-plan.md").read_text())
+        self.assertIn(f"| 1 | ✅ recorded | — | Step 3 | Reuse app `gobiz (nea)` (`{APP_ID}`), already in the portal |",
+                      (self.run_dir / "run-plan.md").read_text())
         self.record("nea", ulid("NEA"))
         k1, k2 = "gobiz-uses-this-public-key-to-encrypt-files-via-cft-to-nea", \
             "cft-uses-this-key-to-encrypt-files-from-gobiz-via-cft-to-nea"
@@ -511,6 +512,45 @@ class JobSettingsAndReport(Base):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("| 7 | ✅ done | — | Step 8 |", r.stdout)
         self.assertIn("✅ **Step 8**", self.report())
+
+
+    def test_forms_give_portal_fields_and_values(self):
+        self.plan(response(), extra=("--gobiz-ssh-pub", CallPlan.gobiz_key(self)))
+        k1, k2 = "gobiz-uses-this-public-key-to-encrypt-files-via-cft-to-nea", \
+            "cft-uses-this-key-to-encrypt-files-from-gobiz-via-cft-to-nea"
+        key_file = self.run_dir / "portal" / f"{k2}.asc"
+        self.assertIn("BEGIN PGP PUBLIC KEY BLOCK", key_file.read_text())      # plan writes the agency's key
+        self.record("gobiz (nea)", APP_ID)
+        self.record("nea", ulid("NEA"))
+        st = self.status()
+        now = st.split("## How to do it (the steps to do now)")[1]
+        self.assertIn("### #3 · 👉 now · Step 5a:", now)
+        self.assertIn("→ Keys → Project Selection: the staging project → Create Key", now)
+        for row in (f"| Key Name | `{k1}` |", "| Key Type | Sender |", "| Key Tags | `gobiz-to-nea` |",
+                    f"| Key Name | `{k2}` |", "| Key Type | Receiver |", "| Encryption Standard | PGP |",
+                    f"| Public Key | paste all of `portal/{k2}.asc` (the agency's key from the form) |",
+                    "| Webhook Name | `nea-staging-webhook` |",
+                    "| Webhook URL | `https://agency.example.invalid/api/webhooks/cft` |", "| Zone | Intranet",
+                    "| Find | `staging-cft-notification-service` |"):
+            self.assertIn(row, now)
+        self.assertIn("| Password | the webhook password from the form export", now)
+        self.assertNotIn("### #6", now)                                       # waiting rows: in run-plan.md only
+        self.assertNotIn(SECRET, st)
+        st = self.record(k1, K1_ID).stdout                                    # a recorded key drops its form
+        self.assertNotIn(f"| Key Name | `{k1}` |", st)
+        self.assertIn(f"| Key Name | `{k2}` |", st)
+        md = (self.run_dir / "run-plan.md").read_text()
+        for row in ("### #6 · ⏳ waiting · Create workflow `gobiz-to-nea-staging`", "| Find | `gobiz-to-nea-staging` |",
+                    "| Sender Application | `gobiz (nea)` |", "| Receiver Application | `nea` |",
+                    "| Workflow Vanity ID | `gobiz-to-nea-staging` |",
+                    f"| Enable receiver encryption | ticked, PGP, key `{k2}`, Format Binary |",
+                    "| Webhook `nea-staging-webhook` | File Encrypt Failure, File Ready For Download |",
+                    f"`sftp -i ~/.ssh/nea.staging.private {APP_ID}@sftp-pw.cft.stack.gov.sg`",
+                    f"| Client Id | `{ulid('NEA')}` |", "| Hostname | https://api.in.cft.stack.gov.sg |",
+                    "`zip -e nea-https.staging.zip nea-https-credentials-details.staging.txt`"):
+            self.assertIn(row, md)
+        self.assertNotIn(SECRET, md)
+        self.assertNotIn(EMAIL, md)
 
     def test_report_lists_results_manual_steps_and_no_secret(self):
         self.plan(response(), extra=("--gobiz-ssh-pub", CallPlan.gobiz_key(self)))
