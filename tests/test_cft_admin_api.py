@@ -1077,11 +1077,11 @@ class Reconcile(Base):
     def test_new_workflow_gets_a_short_name_and_a_job_folder_change(self):
         self.switch("agency_app=replace", "agency_key=same", "agency_to_gobiz_dropped=keep", "gobiz_to_agency=new")
         rec = self.rec()
-        self.assertEqual(rec["decisions"]["names"]["gobiz_to_agency"], "gobiz-to-nea-v2-staging")
+        self.assertEqual(rec["decisions"]["names"]["gobiz_to_agency"], "gobiz-to-nea-https-stg")
         plan = self.plan_json()
-        self.assertIn("gobiz-to-nea-v2-staging", [s["name"] for s in plan["steps"] if not s.get("existing")])
+        self.assertIn("gobiz-to-nea-https-stg", [s["name"] for s in plan["steps"] if not s.get("existing")])
         self.assertIn("Step 7a", [m["guide"] for m in plan["manual"]])
-        self.assertIn("Step 9: change the send job folder to `gobiz-to-nea-v2-staging`", "\n".join(rec["next"]))
+        self.assertIn("Step 9: change the send job folder to `gobiz-to-nea-https-stg`", "\n".join(rec["next"]))
         self.assertNotIn("workflow:gobiz-to-nea-staging", self.items())
         self.assertEqual(self.reconcile("--set", "gobiz_to_agency=short", ok=False).returncode, 2)   # < 8 characters
         self.reconcile("--set", "gobiz_to_agency=gobiz-to-nea-v2-stg")
@@ -1095,11 +1095,11 @@ class Reconcile(Base):
                             for s in self.plan_json()["steps"] if not s.get("existing")))
         self.assertTrue(rec["next"][-1].startswith("Stopped:"))
 
-    def test_key_rotation_names_a_new_key_with_the_form_key_id(self):
+    def test_key_rotation_names_the_new_key_in_plain_text(self):
         self.switch("agency_app=replace", "agency_key=new", form=response(**{"Public key for PGP file encryption": pgp_v4_block()}))
         rec = self.rec()
         kid = json.loads((self.run_dir / "request.json").read_text())["agency_pgp_key_id"]
-        new_key = f"cft-uses-this-key-to-encrypt-files-from-gobiz-via-cft-to-nea-{kid[-8:].lower()}"
+        new_key = "cft-uses-this-key-to-encrypt-files-from-gobiz-via-cft-to-nea-https"   # channel, not the key ID
         self.assertEqual(rec["decisions"]["names"]["key_gobiz_to_agency_encrypt"], new_key)
         self.assertIn("PGP key rotation", rec["kinds"])
         key_q = next(x for x in rec["questions"] if x["id"] == "agency_key")
@@ -1108,6 +1108,7 @@ class Reconcile(Base):
         step5a = next(m for m in self.plan_json()["manual"] if m["guide"] == "Step 5a")
         self.assertIn(new_key, step5a["values"])
         self.assertIn(f"PGP key ID `{kid}`", step5a["what"])
+        self.assertNotIn(kid[-8:].lower(), json.dumps(rec["decisions"]["names"]))   # key ID only in the tags
 
     def test_already_onboarded_reuses_everything(self):
         form = response(**{"Do you require file encryption from GoBusiness to Agency?": "No"})

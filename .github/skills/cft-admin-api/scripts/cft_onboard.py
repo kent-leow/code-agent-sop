@@ -874,9 +874,15 @@ def workflow_name(req: dict, d: str, slug: str):
     return None
 
 
-def suggest_workflow(req: dict, d: str, tag: str):
-    """A free workflow name (8-24 characters) for a second workflow of this direction; None when none fits."""
-    return workflow_name(req, d, f"{req['names']['slug']}-{tag}")
+def channel_slug(req: dict) -> str:
+    """Naming rule for a second item of the same agency (team): `<agency>[-<team>]-<channel>`, channel = protocol
+    (`nea-https`). Names stay plain readable text: never a key ID, a date or a version number."""
+    return f"{req['names']['slug']}-{req['protocol'].lower()}"
+
+
+def key2_name(slug: str) -> str:
+    """Guide Step 5a KEY 2 name (the agency's own public key) for `slug`."""
+    return f"cft-uses-this-key-to-encrypt-files-from-gobiz-via-cft-to-{slug}"
 
 
 def slots(env: str, what: str) -> str:
@@ -998,7 +1004,7 @@ def reconcile_run(req: dict, ids: dict, apps: dict, wfs: dict, prev: dict, answe
             kinds.append(f"protocol switch {have[0].split()[0]} → {want[0].split()[0]}")
         if have[1] != want[1]:
             kinds.append(f"zone change {have[1]} → {want[1]}")
-        chan_name = sets.get("agency_app") or f"{n0['slug']}-{req['protocol'].lower()}"
+        chan_name = sets.get("agency_app") or channel_slug(req)
         cid = next((i for i, f in apps.items() if i != aid and _norm(f.get("appName")) == _norm(chan_name)), None)
         c = apps.get(cid) if cid else None
         old_row = ["Agency app (old channel)", "—", f"{label(aid, a)} {have[0]}, {have[1]}", "keep as is"]
@@ -1134,7 +1140,7 @@ def reconcile_run(req: dict, ids: dict, apps: dict, wfs: dict, prev: dict, answe
                 continue
             if k2:
                 ans, _ = agency_key(wid, w, k2, n0["key_gobiz_to_agency_encrypt"],
-                                    f"cft-uses-this-key-to-encrypt-files-from-gobiz-via-cft-to-{chan['name']}",
+                                    key2_name(chan["name"]),
                                     f"gobiz-to-{chan['name']}",
                                     [f"Only the new workflow `{new_wf}` uses the new key; the old channel keeps "
                                      f"`{k2}`"])
@@ -1142,7 +1148,7 @@ def reconcile_run(req: dict, ids: dict, apps: dict, wfs: dict, prev: dict, answe
                     rows.append([f"Workflow {DIR_LABEL[d]}", want_txt, "—", "❓ after question `agency_key`"])
                     continue
             elif d == "gobiz_to_agency" and wd["encrypted"]:     # no key to reuse: KEY 2 named for the channel
-                names["key_gobiz_to_agency_encrypt"] = f"cft-uses-this-key-to-encrypt-files-from-gobiz-via-cft-to-{chan['name']}"
+                names["key_gobiz_to_agency_encrypt"] = key2_name(chan["name"])
                 names["key_tag_gobiz_to_slug"] = f"gobiz-to-{chan['name']}"
             rows.append([f"Workflow {DIR_LABEL[d]}", want_txt, "—", f"create `{new_wf}` (Step 7, second channel)"])
             continue
@@ -1200,11 +1206,10 @@ def reconcile_run(req: dict, ids: dict, apps: dict, wfs: dict, prev: dict, answe
         elif have_enc:
             k2 = harvest_keys(d, pc)
             if k2:
-                kid = req.get("agency_pgp_key_id")
                 ans, new_key = agency_key(
-                    wid, w, k2, n0["key_gobiz_to_agency_encrypt"],
-                    f"{n0['key_gobiz_to_agency_encrypt']}-{(kid or 'new')[-8:].lower()}", n0["key_tag_gobiz_to_slug"],
-                    ["The old key name is taken, so the new one gets a suffix",
+                    wid, w, k2, n0["key_gobiz_to_agency_encrypt"], key2_name(channel_slug(req)), n0["key_tag_gobiz_to_slug"],
+                    [f"The old key name is taken, so the new one is named for the channel (`-{req['protocol'].lower()}`, "
+                     "plain text); the PGP key ID goes in the tags, never in the name",
                      "From the switch on, files are encrypted with the new key: the agency must decrypt with the "
                      "new private key — agree the switch time with them",
                      "Keep the old key until the agency confirms the new one works"])
@@ -1235,7 +1240,7 @@ def reconcile_run(req: dict, ids: dict, apps: dict, wfs: dict, prev: dict, answe
             records[f"workflow:{name}"] = wid
             rows.append([f"Workflow {DIR_LABEL[d]}", want_txt, f"{label(wid, w)} {w.get('status')}", "✅ reuse"])
             continue
-        new_wf = sets.get(d) or suggest_workflow(req, d, "v2")
+        new_wf = sets.get(d) or workflow_name(req, d, channel_slug(req))
         timing = ([f"Do it at the switch time agreed with the agency, together with the application edit ({mode})"]
                   if mode == "replace" else [])
         opts = [option("edit", f"Edit {label(wid, w)} in the portal: {'; '.join(fixes)}", [

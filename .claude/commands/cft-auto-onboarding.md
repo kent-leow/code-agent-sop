@@ -88,6 +88,7 @@ Load **docs-folder** and **cft-admin-api** skills; **cft-agency-onboarding** for
 ## Constraints
 
 - Plan mode first: no CFT call (not even `selftest`) before the user's go on the plan — except read-only reads of IDs the user gave, after their yes for those reads (Phase 3a)
+- Names are plain readable text: a second item of an agency adds `-<team>` or `-<channel>` (`nea-https`, `…-via-cft-to-nea-https`), never a key ID, date or version (cft-admin-api naming rule); a `--set` name follows the same rule
 - Never answer a reconcile question for the user and never drop a side effect from the options shown; one `--answer` per answer the user gave. `agency_app` (replace or keep both) comes from the agency: never infer it from the form alone
 - Never assume an application or workflow is absent: ask for the portal check before each create; one create per explicit "not there — create it"; stop on the first error
 - Never print, paste or commit secrets: client secret, tokens, one-time CFT secrets, the form's webhook password

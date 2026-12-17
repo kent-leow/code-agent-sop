@@ -54,6 +54,17 @@ When the form asks for another type or zone than the agency app in CFT, `reconci
 
 An app already in CFT with the parallel name and the wanted type (given and read) is taken as the second channel without a question.
 
+**Naming rule — names are plain readable text.** A second item of the same agency adds `-<team>` (guide) or `-<channel>` (protocol in lower case: `https`, `sftp`) to the agency part of the guide name, never a PGP key ID, date or version number:
+
+| Item | Guide name | Second channel / replacement |
+|---|---|---|
+| Agency app | `nea` | `nea-https` |
+| Workflow | `gobiz-to-nea-staging` | `gobiz-to-nea-https-stg` (`-stg` when over 24) |
+| KEY 2 (agency's key, also a key rotation) | `cft-uses-this-key-to-encrypt-files-from-gobiz-via-cft-to-nea` | `…-via-cft-to-nea-https` |
+| Agency webhook | `nea-staging-webhook` | `nea-https-staging-webhook` |
+
+The PGP key ID goes in the key's tags (guide Step 5a), not in its name. `--set` overrides a name; keep it readable.
+
 ## Settings
 
 `setup_env.sh` group "CFT Admin API (staging)". `<ENV>` = `STG` or `PROD`.
