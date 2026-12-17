@@ -11,7 +11,14 @@ Subcommands (problems -> one `field: reason` line each on stderr; exit 0 ok · 1
         the steps left for a person, merged into one ordered list that says who does each
         (agent / person) -> DIR/run-plan.json + DIR/run-plan.md. Uses DIR/reconcile.json when there is one.
   record <DIR> --name NAME --id ID [--kind app|workflow|key|webhook]
-        Records an ID made by a person in the portal (keys, webhooks, an existing app) into DIR/ids.json.
+        Records an ID made by a person in the portal (keys, webhooks, an existing app) into DIR/ids.json,
+        then refreshes the progress in DIR/run-plan.md.
+  status <DIR>
+        Where the run is: every plan row with its status (done, now, ready, waiting for which rows, blocked) and
+        what it still needs, plus a Done / Now / Also ready / Waiting / Blocked summary -> stdout + DIR/run-plan.md.
+  done <DIR> --row N [--skip --note TEXT] [--undo]
+        Marks a person's step that has no ID to record (test, merge request, hand-over, portal edit) as done or
+        skipped -> DIR/progress.json. Rows with IDs are done by `record` or a create only.
   reconcile <DIR> [--answer QUESTION=OPTION]... [--set agency_app|gobiz_to_agency|agency_to_gobiz|agency_key=NAME]...
               [--repo MONOREPO [--repo-ref REF]]
         The agency already has applications/workflows in CFT: compares the reads saved by `cft_call.py read-app|
@@ -667,8 +674,7 @@ WHO_LEGEND = ("🤖 = this command does it · 👤 = you, in the CFT portal or o
               "(recorded, not created); not there → it is created after your yes.")
 
 
-def plan_markdown(req, plan, ids=None, rec=None) -> str:
-    items = (ids or {}).get("items") or {}
+def plan_markdown(req, plan, ids=None, rec=None, marks=None) -> str:
     lines = [f"# CFT onboarding plan: {req['agency']['name']} ({req['agency']['code']}) on {req['env']}", "",
              f"Form response `{req['source']['response_id']}` ({req['source']['timestamp']}) · "
              f"{req['protocol']} · {req['zone_label']} → {req['zone']}"
@@ -678,27 +684,7 @@ def plan_markdown(req, plan, ids=None, rec=None) -> str:
                   + " — comparison, questions and next steps in `reconcile.md`.", ""]
         if rec.get("pending"):
             lines += [f"> ⛔ No create until these are answered: {', '.join(f'`{p}`' for p in rec['pending'])}.", ""]
-    lines += ["## Plan (in order)", "",
-             f"{WHO_LEGEND}", "",
-             "| # | Who | Guide | Action | Waits for |", "|---|---|---|---|---|"]
-    steps = {s["id"]: s for s in plan["steps"]}
-    for i, o in enumerate(plan["order"], 1):
-        if "call" in o:
-            s = steps[o["call"]]
-            if s.get("existing"):
-                lines.append(f"| {i} | ✅ in CFT | {s['guide']} | Reuse {s['kind']} `{s['name']}` (`{s['existing']}`), "
-                             "already in CFT | — |")
-                continue
-            waits = "⛔ " + s["blocked"] if s.get("blocked") else ", ".join(f"`{r}`" for r in s["needs"]) or "—"
-            lines.append(f"| {i} | {WHO['call']} | {s['guide']} | Create {s['kind']} `{s['name']}` "
-                         f"({short_settings(s)}) | {waits} |")
-        else:
-            m = plan["manual"][o["manual"]]
-            who = WHO["record"] if m.get("record") else WHO[m["who"]]
-            if m.get("record") and all(items.get(r, {}).get("id") for r in m["record"]):
-                who = "✅ recorded"
-            vals = "; ".join(f"`{v}`" for v in m["values"])
-            lines.append(f"| {i} | {who} | {m['guide']} | {m['what']}" + (f": {vals}" if vals else "") + " | — |")
+    lines += progress_markdown(plan, ids, marks)
     if any("senderDecrypt" in s["body"].get("policyConfig", {}) for s in plan["steps"]):
         lines += ["", "> Encrypted workflows set `sensitive=yes`, `scanbypass=no` so CFT accepts the key settings "
                   "(API spec; the guide does not mention it). Check the first created workflow in the portal."]
@@ -707,6 +693,199 @@ def plan_markdown(req, plan, ids=None, rec=None) -> str:
     for note in req["notes"]:
         lines.append(f"- note: {note}")
     return "\n".join(lines) + "\n"
+
+
+# ---------------------------------------------------------------- progress (where the run is: done, now, next, waiting)
+
+PROGRESS = "progress.json"       # person steps without an ID to record, marked done or skipped by `done`
+FINISHED = ("reused", "created", "recorded", "done", "skipped")
+ACTIVE = ("ready", "partial", "check", "error")      # the first of these in plan order is "now"
+STATE_TEXT = {"reused": "✅ in CFT (reused)", "created": "✅ created", "recorded": "✅ recorded", "done": "✅ done",
+              "skipped": "⏭ skipped", "ready": "▶️ ready", "partial": "🔶 {k} of {t} recorded",
+              "waiting": "⏳ waiting", "blocked": "⛔ blocked", "check": "⚠️ check the portal", "error": "❌ failed"}
+WAITS_ON_CALLS = ("Step 8", "Step 9", "Step 10")     # test, job settings, hand-over wait for every create
+
+
+def row_key(plan, o) -> str:
+    """Stable key of a plan row: row numbers move when the plan changes, keys do not."""
+    if "call" in o:
+        s = next(x for x in plan["steps"] if x["id"] == o["call"])
+        return f"{s['kind']}:{s['name']}"
+    m = plan["manual"][o["manual"]]
+    same = [i for i, x in enumerate(plan["manual"]) if x["guide"] == m["guide"]]
+    return f"step:{m['guide']}" + (f"#{same.index(o['manual']) + 1}" if len(same) > 1 else "")
+
+
+def load_marks(run: Path) -> dict:
+    p = run / PROGRESS
+    return (load_json(p).get("marks") or {}) if p.exists() else {}
+
+
+def row_title(r) -> str:
+    if "call" in r:
+        s = r["call"]
+        return f"{'Reuse' if r['state'] in ('reused', 'recorded') else 'Create'} {s['kind']} `{s['name']}`"
+    m = r["manual"]
+    if m.get("record"):
+        return f"{m['guide']}: " + ", ".join(f"`{x.split(':', 1)[1]}`" for x in (r.get("left") or m["record"]))
+    what = re.split(r" \(|; |: ", m["what"], maxsplit=1)[0]
+    return f"{m['guide']}: {what if len(what) <= 70 else what[:67] + '…'}"
+
+
+def progress_rows(plan, ids=None, marks=None) -> list:
+    """One status per plan row, in plan order. A create waits for the rows that record the IDs it needs; the test,
+    the job settings and the hand-over wait for the creates; the first active row is `now`."""
+    items, marks = (ids or {}).get("items") or {}, marks or {}
+    steps = {s["id"]: s for s in plan["steps"]}
+    rows, owner = [], {}
+    for n, o in enumerate(plan["order"], 1):
+        r = {"n": n, "key": row_key(plan, o), "waits": [], "now": False}
+        if "call" in o:
+            r["call"] = steps[o["call"]]
+            owner[r["key"]] = n
+        else:
+            r["manual"], r["mi"] = plan["manual"][o["manual"]], o["manual"]
+            owner.update({ref: n for ref in r["manual"].get("record", [])})
+        rows.append(r)
+    for r in (x for x in rows if "call" in x):
+        s, it = r["call"], items.get(r["key"], {})
+        if s.get("existing"):
+            r["state"] = "reused"
+        elif it.get("id"):
+            r["state"] = {"manual": "recorded", "existing": "reused"}.get(it.get("source"), "created")
+        elif it.get("status") in ("unknown", "exists_in_cft"):
+            r["state"] = "check"
+        elif it.get("status") not in (None, ""):
+            r["state"] = "error"
+        elif s.get("blocked"):
+            r["state"] = "blocked"
+        else:
+            left = [ref for ref in s["needs"] if not items.get(ref, {}).get("id")]
+            r["waits"] = list(dict.fromkeys(owner.get(ref, ref) for ref in left))
+            r["state"] = "waiting" if left else "ready"
+    calls = [x for x in rows if "call" in x]
+    for r in (x for x in rows if "manual" in x):
+        m, recs = r["manual"], r["manual"].get("record") or []
+        r["left"] = [ref for ref in recs if not items.get(ref, {}).get("id")]
+        r["waits"] = [c["n"] for c in calls if m["guide"] in WAITS_ON_CALLS and c["state"] not in FINISHED]
+        mark = marks.get(r["key"]) or {}
+        if recs and not r["left"]:
+            r["state"] = "recorded"
+        elif not recs and mark.get("state") in ("done", "skipped"):
+            r["state"], r["note"] = mark["state"], mark.get("note")
+        elif r["waits"]:
+            r["state"] = "waiting"
+        else:
+            r["state"] = "partial" if len(r["left"]) < len(recs) else "ready"
+    now = next((r for r in rows if r["state"] in ACTIVE), None)
+    if now:
+        now["now"] = True
+    return rows
+
+
+def _rows_ref(waits) -> str:
+    return ", ".join(f"#{w}" if isinstance(w, int) else f"`{w}`" for w in waits)
+
+
+def still_needed(r) -> str:
+    st = r["state"]
+    if st in FINISHED:
+        return f"— ({r['note']})" if r.get("note") else "—"
+    if st == "waiting":
+        return "after " + _rows_ref(r["waits"])
+    if st == "blocked":
+        return r["call"]["blocked"]
+    if st == "check":
+        return "the last create had no clear answer: look in the portal, then record its ID"
+    if st == "error":
+        return "CFT refused the create (run-report.md): fix the cause, then create again only after your yes"
+    if "call" in r:
+        return "your portal check (not there yet?), then your yes"
+    if r["left"]:
+        return "the ID of " + ", ".join(f"`{x.split(':', 1)[1]}`" for x in r["left"])
+    return "you tell me it is done (`done --row N`)"
+
+
+def progress_markdown(plan, ids=None, marks=None) -> list:
+    rows = progress_rows(plan, ids, marks)
+    fin = [r for r in rows if r["state"] in FINISHED]
+    now = next((r for r in rows if r["now"]), None)
+    ready = [r for r in rows if r["state"] in ACTIVE and not r["now"]]
+    waiting = [r for r in rows if r["state"] == "waiting"]
+    blocked = [r for r in rows if r["state"] == "blocked"]
+    summary = [("✅ Done", fin, lambda r: " (skipped)" if r["state"] == "skipped" else ""),
+               ("👉 Now", [now] if now else [], lambda r: " — " + (
+                   "do it in the portal (or look it up), then give me the ID" if r.get("left")
+                   else f"needs {still_needed(r)}")),
+               ("▶️ Also ready (any order)", ready, lambda r: ""),
+               ("⏳ Waiting", waiting, lambda r: f" (after {_rows_ref(r['waits'])})"),
+               ("⛔ Blocked", blocked, lambda r: "")]
+    lines = ["## Progress", "", f"**{len(fin)} of {len(rows)} steps done**"
+             + ("" if now or len(fin) < len(rows) else " — all done"), "", "| | Steps |", "|---|---|"]
+    for label, rs, extra in summary:
+        if rs:
+            lines.append(f"| {label} | " + " · ".join(f"#{r['n']} {row_title(r)}{extra(r)}" for r in rs) + " |")
+    if not now and len(fin) < len(rows):
+        lines.append("| 👉 Now | nothing can start: clear the blocked steps first |")
+    lines += ["", "## Plan (in order)", "", WHO_LEGEND, "",
+              "| # | Status | Who | Guide | Action | Still needed |", "|---|---|---|---|---|---|"]
+    for r in rows:
+        st = r["state"]
+        text = STATE_TEXT[st].format(k=len(r.get("manual", {}).get("record", [])) - len(r.get("left", [])),
+                                     t=len(r.get("manual", {}).get("record", [])))
+        status = ("👉 **now** · " + text) if r["now"] else text
+        if "call" in r:
+            s = r["call"]
+            who = "—" if st in FINISHED else WHO["call"]
+            action = (f"Reuse {s['kind']} `{s['name']}` (`{s['existing']}`), already in CFT" if s.get("existing")
+                      else f"Create {s['kind']} `{s['name']}` ({short_settings(s)})")
+        else:
+            m = r["manual"]
+            who = "—" if st in FINISHED else WHO["record"] if m.get("record") else WHO[m["who"]]
+            vals = "; ".join(f"`{v}`" for v in m["values"])
+            action = (m["what"].rstrip(".") + f": {vals}") if vals else m["what"]
+        guide = r["call"]["guide"] if "call" in r else r["manual"]["guide"]
+        lines.append(f"| {r['n']} | {status} | {who} | {guide} | {action} | {still_needed(r)} |")
+    return lines
+
+
+def refresh_plan_md(run: Path, req, plan, ids) -> str:
+    """Rewrite run-plan.md with the current progress; returns the progress Markdown (summary + table)."""
+    rec, marks = load_rec(run), load_marks(run)
+    (run / "run-plan.md").write_text(plan_markdown(req, plan, ids, rec, marks))
+    return "\n".join(progress_markdown(plan, ids, marks)) + "\n"
+
+
+def cmd_status(a):
+    run = Path(a.run)
+    req, plan, ids = run_files(run)
+    print(refresh_plan_md(run, req, plan, ids), end="")
+
+
+def cmd_done(a):
+    run = Path(a.run)
+    req, plan, ids = run_files(run)
+    marks = load_marks(run)
+    rows = progress_rows(plan, ids, marks)
+    if not 1 <= a.row <= len(rows):
+        die(f"--row {a.row}: the plan has rows 1-{len(rows)} (cft_onboard.py status {run})", 2)
+    r = rows[a.row - 1]
+    if "call" in r:
+        die(f"row {a.row} is a CFT call: it is done by `cft_call.py --write create` or by `record` of its ID", 2)
+    if r["manual"].get("record"):
+        die(f"row {a.row} is done when its IDs are recorded: `cft_onboard.py record {run} --name NAME --id ID`", 2)
+    if a.undo:
+        marks.pop(r["key"], None)
+    else:
+        if a.skip and not a.note:
+            die("--skip needs --note: say why the step is not needed", 2)
+        if r["state"] == "waiting" and not a.skip:
+            die(f"row {a.row} waits for rows {_rows_ref(r['waits'])}: finish those first (or --skip --note WHY)", 2)
+        marks[r["key"]] = {"state": "skipped" if a.skip else "done", "at": now_utc(),
+                           **({"note": a.note} if a.note else {})}
+    (run / PROGRESS).write_text(json.dumps({"schema": SCHEMA, "marks": marks}, indent=2) + "\n")
+    print(f"OK: row {a.row} {row_title(r)} -> " + ("not done" if a.undo else marks[r["key"]]["state"]))
+    print(refresh_plan_md(run, req, plan, ids), end="")
 
 
 def load_json(path: Path) -> dict:
@@ -728,7 +907,7 @@ def cmd_plan(a):
     plan = build_plan(req, rec)
     out.mkdir(parents=True, exist_ok=True)
     (out / "run-plan.json").write_text(json.dumps(plan, indent=2) + "\n")
-    (out / "run-plan.md").write_text(plan_markdown(req, plan, ids, rec))
+    (out / "run-plan.md").write_text(plan_markdown(req, plan, ids, rec, load_marks(out)))
     if rec:
         print(f"using reconcile.json: {rec['change_type']}" + (f", open: {', '.join(rec['pending'])}" if rec["pending"] else ""))
     blocked = sum(1 for s in plan["steps"] if s.get("blocked"))
@@ -763,7 +942,7 @@ def known_refs(plan) -> dict:
 
 def cmd_record(a):
     run = Path(a.run)
-    _, plan, ids = run_files(run)
+    req, plan, ids = run_files(run)
     if not ULID.match(a.id):
         die(f"--id {a.id!r} is not a CFT ID (26 characters, 0-9 and A-Z without I, L, O, U)", 2)
     refs = known_refs(plan)
@@ -779,6 +958,7 @@ def cmd_record(a):
         die(e.items[0], 2)
     (run / "ids.json").write_text(json.dumps(ids, indent=2) + "\n")
     print(f"OK: {own} = {a.id}")
+    print(refresh_plan_md(run, req, plan, ids), end="")
 
 
 def put_id(ids: dict, own: str, ident: str, source: str):
@@ -1411,7 +1591,7 @@ def cmd_reconcile(a):
     (run / "reconcile.md").write_text(reconcile_markdown(req, rec))
     plan = build_plan(req, rec)
     (run / "run-plan.json").write_text(json.dumps(plan, indent=2) + "\n")
-    (run / "run-plan.md").write_text(plan_markdown(req, plan, ids, rec))
+    (run / "run-plan.md").write_text(plan_markdown(req, plan, ids, rec, load_marks(run)))
     print(f"OK: {rec['change_type']}" + (f" ({', '.join(rec['kinds'])})" if rec["kinds"] else "")
           + f" -> {run / 'reconcile.md'}; plan updated")
     print(f"open questions: {', '.join(rec['pending'])}" if rec["pending"] else "no open questions")
@@ -1568,6 +1748,9 @@ def report_markdown(run: Path, req, plan, ids, calls, config_dir, recon=None) ->
         lines += [f"- Deactivate: `{x['workflow']}`" for x in dec["deactivate"]]
         lines += [f"- Stopped: {dec['stopped']}"] if dec.get("stopped") else []
         lines += ["- Details: `reconcile.md`", ""]
+    marks = load_marks(run)
+    lines += progress_markdown(plan, ids, marks) + [""]
+    state = {r["mi"]: r["state"] for r in progress_rows(plan, ids, marks) if "manual" in r}
     lines += ["## CFT calls", "", "| # | Create | Name | Result | CFT code | ID |", "|---|---|---|---|---|---|"]
     for s in plan["steps"]:
         it = items.get(f"{s['kind']}:{s['name']}", {})
@@ -1579,7 +1762,7 @@ def report_markdown(run: Path, req, plan, ids, calls, config_dir, recon=None) ->
     for i, m in enumerate(plan["manual"], 1):
         recs = m.get("record", [])
         left = [r for r in recs if not items.get(r, {}).get("id")]
-        mark = "✅" if recs and not left else "⬜"
+        mark = {"skipped": "⏭"}.get(state.get(i - 1), "✅" if state.get(i - 1) in FINISHED else "⬜")
         vals = "; ".join(f"`{v}`" for v in m["values"])
         lines.append(f"{i}. {mark} **{m['guide']}** — {m['what']}" + (f": {vals}" if vals else ""))
         for r in left:
@@ -1669,6 +1852,18 @@ def main(argv=None):
     p.add_argument("--id", required=True)
     p.add_argument("--kind", choices=KINDS)
     p.set_defaults(fn=cmd_record)
+
+    p = sub.add_parser("status", help="where the run is: done, now, next, waiting -> stdout + run-plan.md")
+    p.add_argument("run")
+    p.set_defaults(fn=cmd_status)
+
+    p = sub.add_parser("done", help="mark a person's step without an ID (test, merge request, hand-over) done")
+    p.add_argument("run")
+    p.add_argument("--row", type=int, required=True, help="row number from `status` / run-plan.md")
+    p.add_argument("--skip", action="store_true", help="the step is not needed here (needs --note)")
+    p.add_argument("--note", help="why (shown in the plan and the report)")
+    p.add_argument("--undo", action="store_true", help="clear the mark")
+    p.set_defaults(fn=cmd_done)
 
     p = sub.add_parser("reconcile", help="compare what is already in CFT (cft_call.py reads) with the form -> "
                        "reconcile.json + reconcile.md, questions with side effects, next steps; updates the plan")

@@ -4,7 +4,7 @@ tools: [read, search, execute, edit, todo]
 argument-hint: "Jira key (form CSV attached) or form export CSV path + env (staging) [+ team, env label, GoBiz SSH public key file]"
 ---
 
-**Input**: Jira key or FormSG export CSV + env → **Output**: `<DOCS_DIR>/cft-run-<agency>-<env>/` (request, plan, IDs, encrypted secrets, `reconcile.md` when the agency is already in CFT, `job-config/`, `run-report.md`) · no form → `<DOCS_DIR>/cft-checklist.md`
+**Input**: Jira key or FormSG export CSV + env → **Output**: `<DOCS_DIR>/cft-run-<agency>-<env>/` (request, plan with the progress view, IDs, person-step marks, encrypted secrets, `reconcile.md` when the agency is already in CFT, `job-config/`, `run-report.md`) · no form → `<DOCS_DIR>/cft-checklist.md`
 
 Load **docs-folder** and **cft-admin-api** skills; **cft-agency-onboarding** for the live guide (and the no-form checklist); **aws-access** Login when AWS SSO has expired; **jira-ticket** for the Jira intake and comment. `S=.github/skills/cft-admin-api/scripts`. Calls run unsandboxed with `source ~/.zshenv` in the same command.
 
@@ -30,7 +30,10 @@ Load **docs-folder** and **cft-admin-api** skills; **cft-agency-onboarding** for
 
 ## Phase 3 — Plan mode (no CFT call yet)
 
-- `python3 $S/cft_onboard.py plan $RUN/request.json --out $RUN` → show `run-plan.md`: one table in run order (`run-plan.json` `order`), column **Who**:
+- `python3 $S/cft_onboard.py plan $RUN/request.json --out $RUN` → show the **progress view** (`python3 $S/cft_onboard.py status $RUN`, the top of `run-plan.md`):
+  - summary: ✅ Done · 👉 Now (the one step to do next and what it needs) · ▶️ Also ready (any order) · ⏳ Waiting (after which rows) · ⛔ Blocked
+  - table, one row per step in run order (`run-plan.json` `order`): **Status** (✅ reused / created / recorded / done · ⏭ skipped · 👉 now · ▶️ ready · 🔶 k of n recorded · ⏳ waiting · ⛔ blocked · ⚠️ check the portal · ❌ failed), **Who**, Guide, Action, **Still needed** (the IDs left, `after #3, #4`, the portal check)
+  - column **Who**:
   - `👤 check portal → 🤖 create` — application/workflow: you check the portal, the agent creates it only if it is not there
   - `👤 you → 🤖 records the ID` — keys, webhooks: you create or look them up in the portal, the agent records the ID
   - `👤 you` / `🤖 + 👤` — steps outside the API (SSH key, test, KMS values + merge request, hand-over)
@@ -64,11 +67,12 @@ Load **docs-folder** and **cft-admin-api** skills; **cft-agency-onboarding** for
 
 ## Phase 5 — Run the plan (rows of `order`, in order)
 
-- LOOP: each row
-  - IF: `✅ in CFT` (reused, from reconcile) or `✅ recorded` → nothing to do, next row
-  - IF: `Step 4 (edit)` / `Step 7 (edit)` / `Step 7 (deactivate)` → the user does it in the portal at the time agreed with the agency; note it for the report
+- Progress view: every reply in this phase **starts** with `python3 $S/cft_onboard.py status $RUN` output — the summary (Done / Now / Also ready / Waiting / Blocked) then the table — and ends with what you need from the user for 👉 Now (and the ▶️ steps they may do at the same time). `record` and `done` print it too; run `status` after a create, a reconcile or a re-plan. Never describe progress in prose only
+- LOOP: the 👉 Now row (then the ▶️ rows the user does at the same time)
+  - IF: ✅ / ⏭ → nothing to do, next row
+  - IF: `Step 4 (edit)` / `Step 7 (edit)` / `Step 7 (deactivate)` → the user does it in the portal at the time agreed with the agency; the user says it is done → `python3 $S/cft_onboard.py done $RUN --row N`
   - IF: `👤 you → 🤖 records the ID` → show the step; the user does it in the portal and gives the ID → `python3 $S/cft_onboard.py record $RUN --name "<name>" --id <ID>`
-  - IF: `👤 you` → show the step; Step 2 → the user gives the public key file → re-run `check … --gobiz-ssh-pub FILE` + `plan` (recorded IDs stay in `ids.json`); other steps → note them for the report and continue
+  - IF: `👤 you` / `🤖 + 👤` → show the step; Step 2 → the user gives the public key file → re-run `check … --gobiz-ssh-pub FILE` + `plan` (recorded IDs stay in `ids.json`); other steps (Step 8 test, Step 9 merge request, Step 10 hand-over) → the user says done → `done $RUN --row N`; not needed here → `done $RUN --row N --skip --note "<why>"`; a mark set by mistake → `--undo`. Never mark a step done the user has not confirmed
   - IF: `👤 check portal → 🤖 create` → show the name, body (`run-plan.json`), the quota note (staging 50 apps / 25 workflows) → ask "Is `<name>` already in the CFT portal (<env>, <Applications|Workflows>)? The API cannot list, so please check." Options:
     - **Not there — create it** (= the yes for this one create) → `python3 $S/cft_call.py --env <env> --run $RUN --write create "<name>"`
     - **Already there** → ask its ID → `read-app` / `read-workflow` it + `reconcile` (compares it with the form and records it), or `record` when the user declines the read (no create; its one-time secrets stay with whoever created it — say so)
@@ -80,7 +84,7 @@ Load **docs-folder** and **cft-admin-api** skills; **cft-agency-onboarding** for
 ## Phase 6 — Job settings and report
 
 - `python3 $S/cft_onboard.py config $RUN --out $RUN/job-config` → ready-to-paste blocks for both jobs + Terragrunt variable names; the user adds the KMS values and opens the merge request
-- `python3 $S/cft_onboard.py report $RUN --out $RUN/run-report.md` → EMIT: report path, call results, steps left for a person, next actions
+- `python3 $S/cft_onboard.py report $RUN --out $RUN/run-report.md` → EMIT: the progress view (the report starts with it), report path, call results, steps left for a person, next actions
 - IF: `reconcile.json` → EMIT its suggested next steps again with what is done ticked off (the report has them too)
 - IF: Jira key → offer a Jira comment with the report summary and, for an update, the change type, decisions and next steps (no secrets, no IDs of one-time secrets) → post only after the user's yes
 - Remind: delete the form export from `DOCS_DIR` once the run is done (personal data + webhook password)
@@ -93,4 +97,5 @@ Load **docs-folder** and **cft-admin-api** skills; **cft-agency-onboarding** for
 - Never assume an application or workflow is absent: ask for the portal check before each create; one create per explicit "not there — create it"; stop on the first error
 - Never print, paste or commit secrets: client secret, tokens, one-time CFT secrets, the form's webhook password
 - Never edit `ids.json` by hand to bypass a guard; `record` is the only way to add an ID
+- Progress is shown, not told: from the plan on, each reply starts with the `status` view (where we are, next, waiting); `done` marks only person steps without an ID, after the user said so; never edit `progress.json` by hand
 - Job settings are files only: no repo change, no merge request from this command

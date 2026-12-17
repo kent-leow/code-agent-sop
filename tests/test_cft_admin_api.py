@@ -301,7 +301,7 @@ class CallPlan(Base):
         guides = [m["guide"] for m in plan["manual"]]
         self.assertEqual(guides, ["Step 5a", "Step 6", "Step 7a", "Step 8", "Step 9", "Step 10"])
         md = (self.run_dir / "run-plan.md").read_text()
-        self.assertIn("| 6 | 👤 check portal → 🤖 create | Step 7 + 7a | Create workflow `gobiz-to-nea-staging`", md)
+        self.assertIn("| 6 | ⏳ waiting | 👤 check portal → 🤖 create | Step 7 + 7a | Create workflow `gobiz-to-nea-staging`", md)
         self.assertIn("never copied by this tool", md)
         out = self.all_outputs(r)
         self.assertNotIn(SECRET, out)
@@ -327,9 +327,9 @@ class CallPlan(Base):
         self.assertEqual(step9["who"], "agent+person")
         md = (self.run_dir / "run-plan.md").read_text()
         self.assertIn("cannot list applications or workflows", md)
-        self.assertIn("| 1 | 👤 you | Step 2 |", md)
-        self.assertIn("| 2 | 👤 check portal → 🤖 create | Step 3 | Create app `gobiz (nea)`", md)
-        self.assertIn("| 4 | 👤 you → 🤖 records the ID | Step 5a |", md)
+        self.assertIn("| 1 | 👉 **now** · ▶️ ready | 👤 you | Step 2 |", md)
+        self.assertIn("| 2 | ⛔ blocked | 👤 check portal → 🤖 create | Step 3 | Create app `gobiz (nea)`", md)
+        self.assertIn("| 4 | ▶️ ready | 👤 you → 🤖 records the ID | Step 5a |", md)
 
     def test_env_label_shortens_workflows_only(self):
         both = response(**{"Do you require file transfer from Agency to GoBusiness?": "Yes",
@@ -440,6 +440,77 @@ class JobSettingsAndReport(Base):
         tg = (self.run_dir / "job-config" / "terragrunt-staging.txt").read_text()
         self.assertIn("not recorded yet", tg)
         self.assertNotIn("MOLB_PGP_FILE_ENCRYPTION_NEA", tg)
+
+    def status(self) -> str:
+        r = self.onboard("status", str(self.run_dir))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(r.stdout, (self.run_dir / "run-plan.md").read_text())   # same view in the file
+        return r.stdout
+
+    def done(self, row, *extra):
+        return self.onboard("done", str(self.run_dir), "--row", str(row), *extra)
+
+    def test_progress_shows_done_now_ready_and_waiting(self):
+        self.plan(response(), extra=("--gobiz-ssh-pub", CallPlan.gobiz_key(self)))
+        st = self.status()
+        self.assertIn("**0 of 9 steps done**", st)
+        self.assertIn("| 👉 Now | #1 Create app `gobiz (nea)` — needs your portal check", st)
+        self.assertIn("| ▶️ Also ready (any order) | #2 Create app `nea` · #3 Step 5a:", st)
+        self.assertIn("#6 Create workflow `gobiz-to-nea-staging` (after #3, #4, #5)", st)
+        self.assertIn("#7 Step 8: Test the connection and a file transfer with the agency (after #1, #2, #6)", st)
+        self.assertIn("| 6 | ⏳ waiting | 👤 check portal → 🤖 create | Step 7 + 7a |", st)
+        self.assertIn("| after #3, #4, #5 |", st)
+
+        out = self.record("gobiz (nea)", APP_ID).stdout          # record refreshes the progress
+        self.assertIn("| ✅ Done | #1 Reuse app `gobiz (nea)` |", out)
+        self.assertIn("| 1 | ✅ recorded | — | Step 3 |", (self.run_dir / "run-plan.md").read_text())
+        self.record("nea", ulid("NEA"))
+        k1, k2 = "gobiz-uses-this-public-key-to-encrypt-files-via-cft-to-nea", \
+            "cft-uses-this-key-to-encrypt-files-from-gobiz-via-cft-to-nea"
+        st = self.record(k1, K1_ID).stdout
+        self.assertIn(f"| 👉 Now | #3 Step 5a: `{k2}` — do it in the portal (or look it up), then give me the ID |", st)
+        self.assertIn("| 3 | 👉 **now** · 🔶 1 of 2 recorded |", st)
+        self.assertIn(f"| the ID of `{k2}` |", st)
+        for name, ident in ((k2, K2_ID), ("nea-staging-webhook", WH_ID), ("staging-cft-notification-service", ulid("GN"))):
+            st = self.record(name, ident).stdout
+        self.assertIn("| 👉 Now | #6 Create workflow `gobiz-to-nea-staging` — needs your portal check (not there yet?), "
+                      "then your yes |", st)
+        self.assertIn("**5 of 9 steps done**", st)
+
+    def test_done_marks_only_person_steps_without_ids(self):
+        self.plan(response(), extra=("--gobiz-ssh-pub", CallPlan.gobiz_key(self)))
+        self.assertIn("is a CFT call", self.done(1).stderr)
+        self.assertIn("is done when its IDs are recorded", self.done(3).stderr)
+        self.assertIn("waits for rows #1, #2, #6", self.done(7).stderr)
+        self.assertIn("--skip needs --note", self.done(9, "--skip").stderr)
+        self.assertIn("plan has rows 1-9", self.done(10).stderr)
+        self.assertFalse((self.run_dir / "progress.json").exists())
+        r = self.done(9, "--skip", "--note", "agency already has the credentials")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("| ✅ Done | #9 Step 10: Pass the account details to the agency in a password-protected zip "
+                      "(skipped) |", r.stdout)
+        self.assertIn("| 9 | ⏭ skipped | — | Step 10 |", r.stdout)
+        self.assertIn("— (agency already has the credentials) |", r.stdout)
+        marks = json.loads((self.run_dir / "progress.json").read_text())["marks"]
+        self.assertEqual(marks["step:Step 10"]["state"], "skipped")
+        self.assertIn("⏭ **Step 10**", self.report())
+        self.assertIn("## Progress", self.report())
+        r = self.done(9, "--undo")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("| 9 | ⏳ waiting |", r.stdout)
+        self.assertEqual(json.loads((self.run_dir / "progress.json").read_text())["marks"], {})
+
+    def test_person_step_done_after_the_creates(self):
+        self.plan(response(), extra=("--gobiz-ssh-pub", CallPlan.gobiz_key(self)))
+        for name, ident in (("gobiz (nea)", APP_ID), ("nea", ulid("NEA")), ("gobiz-to-nea-staging", ulid("G2A"))):
+            self.record(name, ident)
+        st = self.status()
+        self.assertIn("| 👉 Now | #3 Step 5a:", st)
+        self.assertIn("#7 Step 8: Test the connection and a file transfer with the agency", st.split("⏳")[0])
+        r = self.done(7)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("| 7 | ✅ done | — | Step 8 |", r.stdout)
+        self.assertIn("✅ **Step 8**", self.report())
 
     def test_report_lists_results_manual_steps_and_no_secret(self):
         self.plan(response(), extra=("--gobiz-ssh-pub", CallPlan.gobiz_key(self)))

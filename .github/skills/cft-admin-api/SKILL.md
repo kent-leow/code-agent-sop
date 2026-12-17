@@ -11,7 +11,7 @@ metadata:
 
 # CFT Admin API
 
-**Input**: FormSG export CSV (`Response ID` header row, one response) + env [+ IDs of what the agency already has in CFT] → **Output**: run folder with `request.json`, `run-plan.json` / `run-plan.md`, `ids.json`, `calls.jsonl`, `secrets.enc.json`, `existing/` + `reconcile.json` / `reconcile.md` (agency already in CFT), `job-config/`, `run-report.md`.
+**Input**: FormSG export CSV (`Response ID` header row, one response) + env [+ IDs of what the agency already has in CFT] → **Output**: run folder with `request.json`, `run-plan.json` / `run-plan.md` (progress view on top), `ids.json`, `progress.json`, `calls.jsonl`, `secrets.enc.json`, `existing/` + `reconcile.json` / `reconcile.md` (agency already in CFT), `job-config/`, `run-report.md`.
 
 Driven by the `cft-auto-onboarding` command.
 
@@ -103,7 +103,9 @@ The PGP key ID goes in the key's tags (guide Step 5a), not in its name. `--set` 
 | `python3 $S/cft_call.py --env staging --run <run> selftest` | Runner reachable; in-runner encryption round trip | ECS Exec |
 | `python3 $S/cft_call.py --env staging --run <run> health \| read-app ID \| read-workflow ID` | One read through the runner; prints status and non-secret fields at every depth (workflow keys, webhooks, apps); a read also saves them to `<run>/existing/app-<ID>.json` / `workflow-<ID>.json` for `reconcile` | ECS Exec + token |
 | `python3 $S/cft_call.py --env staging --run <run> --write create "<step name>"` | One create; records the result in `ids.json`, `calls.jsonl`, `secrets.enc.json` | ECS Exec + token |
-| `python3 $S/cft_onboard.py record <run> --name NAME --id ID [--kind app\|workflow\|key\|webhook]` | Records an ID made by a person in the portal (keys, webhooks, an existing GoBiz app); refuses a bad ID or a different ID for a recorded name | none |
+| `python3 $S/cft_onboard.py record <run> --name NAME --id ID [--kind app\|workflow\|key\|webhook]` | Records an ID made by a person in the portal (keys, webhooks, an existing GoBiz app); refuses a bad ID or a different ID for a recorded name; prints the progress view and refreshes `run-plan.md` | none |
+| `python3 $S/cft_onboard.py status <run>` | **Progress view**: summary (✅ Done · 👉 Now and what it needs · ▶️ Also ready · ⏳ Waiting, after which rows · ⛔ Blocked) and the plan table with **Status** and **Still needed** per row → stdout and the top of `run-plan.md` | none |
+| `python3 $S/cft_onboard.py done <run> --row N [--skip --note TEXT] [--undo]` | Marks a person's step without an ID (Step 8 test, Step 9 merge request, Step 10 hand-over, portal edits) done, or skipped with a reason → `progress.json`; refuses CFT calls and steps with IDs (`record` / create only) and a step still waiting for others (unless `--skip`) | none |
 | `python3 $S/cft_onboard.py reconcile <run> [--answer QUESTION=OPTION]... [--set agency_app\|gobiz_to_agency\|agency_to_gobiz\|agency_key=NAME]... [--repo <monorepo> [--repo-ref REF]]` | The agency is already in CFT: compares `existing/` with the form → change type (`new-agency`, `new-team`, `update`, `already-onboarded`) and kind (protocol switch, zone change, second channel, new or dropped direction, encryption change, PGP key rotation, webhook change, inactive workflow); one question per difference (`agency_app`: `replace` / `parallel` / `keep`, see the section above) with options and side effects (follow-ups appear as answers come in; answers are kept); records what is reused into `ids.json` (source `existing`); optional repo check of the job settings (names only, never values); suggested next steps → `reconcile.json`, `reconcile.md`; rewrites the plan (reused items ✅, creates held while a question is open, portal edits of applications and workflows and deactivations as steps for a person) | none (git read for `--repo`) |
 | `python3 $S/cft_onboard.py config <run> --out <run>/job-config` | Ready-to-paste `application-<env>.yml` blocks for `molb-sftp-send-to-agency-job` / `molb-sftp-receive-from-agency-job` and the Terragrunt variable names (username = GoBiz app clientId; sensitive values from molb-util `npm run generate-terragrunt-config`) | none |
 | `python3 $S/cft_onboard.py report <run> --out <run>/run-report.md` | Request summary, call results and IDs, steps left for a person, where the encrypted secrets are, next actions | none |
@@ -115,13 +117,15 @@ Calls need **unsandboxed** execution (AWS SSO cache, network). AWS SSO expired �
 ## Procedure
 
 1. **Check**: `cft_onboard.py check`. Exit 2 → show the problem list, stop; nothing was written.
-2. **Plan**: `cft_onboard.py plan` → show `run-plan.md`: one table in run order (`run-plan.json` `order`) with **Who** per row (🤖 agent / 👤 person). Plan mode: no call before the developer's go.
+2. **Plan**: `cft_onboard.py plan` → show the progress view (`status`): where the run is (✅ Done · 👉 Now · ▶️ Also ready · ⏳ Waiting · ⛔ Blocked), then one table in run order (`run-plan.json` `order`) with **Status**, **Who** (🤖 agent / 👤 person) and **Still needed** per row. Plan mode: no call before the developer's go.
+   Status rules: a create waits for the rows that record the IDs it needs; Step 8 (test), Step 9 (job settings) and Step 10 (hand-over) wait for every create; 👉 Now is the first row in plan order that can start. Show the view again after every step (`record` and `done` print it; `status` after a create or a reconcile).
 3. **Reach**: `cft_call.py selftest`, then `health`.
 3a. **Already in CFT?** Ask the developer whether the agency already has applications or workflows in CFT on this env (the API cannot list). Yes → `read-app` / `read-workflow` each ID they give → `reconcile` → ask each open question with its options and side effects → `reconcile --answer QUESTION=OPTION` until none is open → show the suggested next steps; the rewritten plan reuses what exists and holds every create until then. A protocol or zone change asks `agency_app`: `replace` (a person edits the same app in the portal), `parallel` (second channel named like a team, its own workflows, extra job folders) or `keep` (form wrong: stops the run). Never answer it for the developer; the agency decides.
 4. **Approve and create**, in plan order: show the step's body, then ask whether it is already in the portal (the API has no list operation). Not there → that answer is the yes → `create "<step>" --write`; already there → `record` its ID instead. Steps marked ⛔ or waiting for IDs are done by a person first (portal), then `record`ed before the dependent create.
 5. Stop on the first error; never retry a create on your own.
 6. **Job settings**: `config` → the user pastes them, adds the KMS values (molb-util) and opens the merge request.
-7. **Report**: `report` → `run-report.md` in the ticket folder is the run's record.
+7. **Person steps**: the developer says a step without an ID is done → `done --row N` (`--skip --note WHY` when not needed).
+8. **Report**: `report` → `run-report.md` in the ticket folder is the run's record (starts with the progress view).
 
 ## Production switch (POC → active)
 
