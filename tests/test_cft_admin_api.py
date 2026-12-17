@@ -1278,6 +1278,142 @@ class Reconcile(Base):
         self.assertNotIn(kms, self.all_outputs(r))
 
 
+SEND_YML = "molb-sftp-send-to-agency-job/src/main/resources/application-staging.yml"
+RECV_YML = "molb-sftp-receive-from-agency-job/src/main/resources/application-staging.yml"
+SEND_HCL = "molb-sftp-send-to-agency-job/deploy_fargate/staging/staging/terragrunt.hcl"
+RECV_HCL = "molb-sftp-receive-from-agency-job/deploy_fargate/staging/staging/terragrunt.hcl"
+NEA_SEND = ("integration:\n  cft:\n    agency:\n      CNB:\n        root:\n        upload-folders:\n"
+            "          gobiz-to-cnb-staging: {}\n        sftp-credentials:\n          username: ${U}\n"
+            "      NEA:\n        root:\n        upload-folders:\n          gobiz-to-nea-staging:\n"
+            "            encryption-key: ${MOLB_PGP_FILE_ENCRYPTION_NEA_PUBLIC_KEY_BASE64}\n        sftp-credentials:\n"
+            "          username: ${MOLB_INTERNET_CFT_NEA_USER_NAME}\n      IMDA:\n        root:\n\n"
+            "sqs:\n  queue: ${Q}\n")
+
+
+class ApplyJobSettings(Reconcile):
+    """Step 9: the agent puts the job settings into a molb-monorepo worktree on a new branch (cft_onboard.py apply)."""
+
+    def repo(self, files: dict, branch="ws3/chore/molblt-1-nea-https-cft-staging") -> Path:
+        repo = self.dir / "monorepo"
+        for rel, text in files.items():
+            p = repo / "jobs/gradle/springboot" / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text)
+        g = lambda *a: subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", *a],
+                                      capture_output=True, text=True, check=True)
+        g("init", "-q", "-b", "master")
+        g("add", "-A")
+        g("commit", "-qm", "base")
+        g("update-ref", "refs/remotes/origin/master", "HEAD")
+        if branch:
+            g("switch", "-qc", branch)
+        return repo
+
+    def apply(self, repo, *extra):
+        return self.onboard("apply", str(self.run_dir), "--repo", str(repo), *extra)
+
+    def hcl(self, *names):
+        return "".join(f'  {n} = "AQICsentinel"\n' for n in names) + f'  MOLB_INTERNET_CFT_NEA_USER_NAME = "{GOBIZ_ID}"\n'
+
+    def test_second_channel_adds_only_the_folder_and_is_idempotent(self):
+        self.switch("agency_app=parallel", "agency_key=same")
+        repo = self.repo({SEND_YML: NEA_SEND, SEND_HCL: self.hcl("MOLB_INTERNET_CFT_NEA_PASSWORD",
+                          "MOLB_INTERNET_CFT_NEA_PRIVATE_KEY", "MOLB_PGP_FILE_ENCRYPTION_NEA_PUBLIC_KEY_BASE64")})
+        r = self.apply(repo, "--jira", "MOLBLT-1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("OK: ready to commit", r.stdout)
+        want = NEA_SEND.replace("            encryption-key: ${MOLB_PGP_FILE_ENCRYPTION_NEA_PUBLIC_KEY_BASE64}\n",
+                                "            encryption-key: ${MOLB_PGP_FILE_ENCRYPTION_NEA_PUBLIC_KEY_BASE64}\n"
+                                "          gobiz-to-nea-https-stg:\n"
+                                "            encryption-key: ${MOLB_PGP_FILE_ENCRYPTION_NEA_PUBLIC_KEY_BASE64}\n")
+        self.assertEqual((repo / "jobs/gradle/springboot" / SEND_YML).read_text(), want)
+        out = json.loads((self.run_dir / "job-config" / "apply.json").read_text())
+        self.assertTrue(out["ready_to_commit"])
+        self.assertEqual(out["jobs"]["send"]["terragrunt"]["missing"], [])
+        self.assertNotIn("receive", out["jobs"])                  # no agency-to-GoBiz direction on the new channel
+        msg = (self.run_dir / "job-config" / "commit-message.txt").read_text()
+        self.assertTrue(msg.startswith("[MOLBLT-1] Add CFT staging job settings for NEA: gobiz-to-nea-https-stg"))
+        desc = (self.run_dir / "job-config" / "mr-description.md").read_text()
+        for text in ("next to `gobiz-to-nea-staging`", "No Terragrunt change", "keeps its existing channel"):
+            self.assertIn(text, desc)
+        r = self.apply(repo)                                       # again: same file, same description, same key
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((repo / "jobs/gradle/springboot" / SEND_YML).read_text(), want)
+        self.assertIn("[MOLBLT-1]", (self.run_dir / "job-config" / "commit-message.txt").read_text())
+        self.assertNotIn("AQICsentinel", self.all_outputs(r))
+
+    def test_refused_on_master_or_with_other_changes(self):
+        self.switch("agency_app=parallel", "agency_key=same")
+        repo = self.repo({SEND_YML: NEA_SEND}, branch=None)
+        r = self.apply(repo)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("fresh worktree on a new branch", r.stderr)
+        subprocess.run(["git", "-C", str(repo), "switch", "-qc", "ws3/chore/x"], check=True)
+        (repo / "notes.txt").write_text("wip")
+        r = self.apply(repo)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("other changes (notes.txt)", r.stderr)
+        self.assertEqual((repo / "jobs/gradle/springboot" / SEND_YML).read_text(), NEA_SEND)
+
+    def test_new_agency_block_and_missing_terragrunt_is_not_ready(self):
+        self.plan(response(**JobSettingsAndReport.both))
+        self.onboard("record", str(self.run_dir), "--name", "gobiz (nea)", "--id", APP_ID)
+        other = NEA_SEND.split("      NEA:")[0] + "\nsqs:\n  queue: ${Q}\n"
+        recv = ("integration:\n  sftp:\n    cft:\n      agency:\n        CNB:\n          agencyCode: CNB\n"
+                "          download-folders:\n            cnb-to-gobiz-staging: {}\n"
+                "document-service:\n  url: ${D}\n")
+        repo = self.repo({SEND_YML: other, RECV_YML: recv, SEND_HCL: "", RECV_HCL: ""})
+        r = self.apply(repo)
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertIn("not ready to commit: Terragrunt values missing", r.stderr)
+        send = (repo / "jobs/gradle/springboot" / SEND_YML).read_text()
+        self.assertIn("      NEA:\n        root:\n        upload-folders:\n          gobiz-to-nea-staging:\n"
+                      "            encryption-key: ${MOLB_PGP_FILE_ENCRYPTION_NEA_PUBLIC_KEY_BASE64}\n", send)
+        self.assertTrue(send.endswith("privateKey: ${MOLB_INTERNET_CFT_NEA_PRIVATE_KEY}\n\nsqs:\n  queue: ${Q}\n"))
+        got = (repo / "jobs/gradle/springboot" / RECV_YML).read_text()
+        self.assertIn("        NEA:\n          agencyCode: NEA\n          download-folders:\n            nea-to-gobiz-staging:", got)
+        self.assertTrue(got.endswith("            passphrase:\ndocument-service:\n  url: ${D}\n"))
+        out = json.loads((self.run_dir / "job-config" / "apply.json").read_text())
+        self.assertFalse(out["ready_to_commit"])
+        self.assertIn("MOLB_SFTP_PGP_FILE_ENCRYPTION_NEA_RECEIVER_PRIVATE_KEY_BASE64",
+                      out["jobs"]["receive"]["terragrunt"]["missing"])
+        (repo / "jobs/gradle/springboot" / SEND_HCL).write_text('  X = "<KMS ciphertext: molb-util …>"\n')
+        r = self.apply(repo)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("placeholder was pasted", r.stderr)
+
+    def test_mr_marks_step9_open_and_done_keeps_the_link(self):
+        self.switch("agency_app=parallel", "agency_key=same")
+        url = "https://sgts.gitlab-dedicated.com/g/molb-monorepo/-/merge_requests/1674"
+        self.assertEqual(self.onboard("mr", str(self.run_dir), "--url", "https://x.example/1").returncode, 2)
+        r = self.onboard("mr", str(self.run_dir), "--url", url, "--branch", "ws3/chore/b", "--commit", "abc123")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        row = next(ln for ln in r.stdout.splitlines() if "| Step 9 |" in ln)
+        self.assertIn("🔀 merge request open", row)
+        self.assertIn(f"review, merge and deploy of {url}", row)
+        n = row.split("|")[1].strip()
+        r = self.onboard("done", str(self.run_dir), "--row", n, "--note", "deployed")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        row = next(ln for ln in r.stdout.splitlines() if "| Step 9 |" in ln)
+        self.assertIn(f"deployed; merge request {url}", row)
+        mark = json.loads((self.run_dir / "progress.json").read_text())["marks"]["step:Step 9"]
+        self.assertEqual((mark["state"], mark["branch"], mark["commit"]), ("done", "ws3/chore/b", "abc123"))
+
+    def test_step9_form_says_the_agent_opens_the_merge_request(self):
+        self.switch("agency_app=parallel", "agency_key=same")
+        step9 = next(m for m in self.plan_json()["manual"] if m["guide"] == "Step 9")
+        steps = "\n".join(step9["forms"][0]["steps"])
+        for text in ("fresh worktree off the latest `origin/master`", "team prefix", "cft_onboard.py apply",
+                     "skills/gitlab-branch-stage-push-mr", "cft_onboard.py mr", "never plain text"):
+            self.assertIn(text, steps)
+
+    def test_apply_job_refuses_inline_folders(self):
+        m = load("cft_onboard", ONBOARD)
+        text = "integration:\n  cft:\n    agency:\n      NEA:\n        upload-folders: {}\n"
+        with self.assertRaises(ValueError):
+            m.apply_job(text, "send", "NEA", "gobiz-to-nea-https-stg", True, m.job_vars("NEA"))
+
+
 class KeyHelpers(unittest.TestCase):
     m = load("cft_onboard", ONBOARD)
 

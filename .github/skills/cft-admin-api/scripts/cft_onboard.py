@@ -30,6 +30,13 @@ Subcommands (problems -> one `field: reason` line each on stderr; exit 0 ok · 1
         the plan. Answers are kept: re-run with the next --answer until no question is open.
   config <DIR> --out OUT
         Ready-to-paste job settings (guide Step 9) for the send and receive jobs + Terragrunt variable names.
+  apply <DIR> --repo WORKTREE [--base origin/master] [--jira KEY]
+        Puts the job settings into a molb-monorepo worktree on a new branch (refused on master/main or with other
+        changes): adds only what is missing (the folder under the agency's block, or the whole block), re-reads
+        it, checks the YAML parses and the Terragrunt variables are set -> DIR/job-config/apply.json + a draft
+        commit-message.txt + mr-description.md. Exit 3: Terragrunt values missing (not ready to commit).
+  mr <DIR> --url MR_URL [--branch B] [--commit SHA]
+        Records the job settings merge request on the Step 9 row (🔀 merge request open until `done`).
   report <DIR> --out FILE [--config OUT]
         Run report: request summary, call results and IDs, steps left for a person, the evidence log
         (DIR/evidence/evidence.json, cft_evidence.py), where secrets are, next actions.
@@ -701,11 +708,22 @@ def test_forms(req, n) -> list:
 
 
 def config_form(req) -> dict:
-    return form("Job settings", "molb-monorepo (merge request)", steps=[
-        "I write the ready-to-paste blocks: `cft_onboard.py config <run> --out <run>/job-config`",
-        "Paste each block from `job-config/` into the file it names",
-        "Add the KMS-encrypted values with molb-util `npm run generate-terragrunt-config` (never plain text)",
-        "Open the merge request and deploy; tell me when it is done"])
+    env = req["env"]
+    return form("Job settings", "molb-monorepo (the agent opens the merge request)", steps=[
+        "I check what the repo already has (`git fetch origin master`, then `cft_onboard.py reconcile <run> --repo "
+        "<molb-monorepo>`, names only) and write the blocks (`cft_onboard.py config <run> --out <run>/job-config`)",
+        "You give the team prefix (ws1-ws4); I make a fresh worktree off the latest `origin/master` on the new branch "
+        f"`<team>/chore/<card>-<agency app>-cft-{env}` — your own checkout and branch stay untouched",
+        "I add only what is missing (`cft_onboard.py apply <run> --repo <worktree> --jira <card>`): the folder under "
+        "the agency's block, or the whole block; it checks the folder is in place, the YAML parses and the "
+        "Terragrunt variables are set",
+        f"Terragrunt values missing (apply says so, exit 3) → you run molb-util `npm run generate-terragrunt-config` "
+        f"and paste the KMS values into the worktree's {env} `terragrunt.hcl` (never plain text), then I re-run apply; "
+        "nothing missing → no Terragrunt change",
+        "I commit, push and open the merge request (monorepo `skills/gitlab-branch-stage-push-mr`), share the link "
+        "and record it (`cft_onboard.py mr <run> --url <MR URL>`)",
+        f"You get it reviewed, merged and deployed to {env}, then tell me (`done --row N`); I can show the job's next "
+        "transfer in OpenSearch as evidence"])
 
 
 def handover_form(req, n) -> dict:
@@ -833,8 +851,9 @@ def manual_steps(req, n, dec=None, steps=()) -> list:
     m.append({"guide": "Step 8", "what": "Test the connection and a file transfer with the agency", "values": [],
               "forms": test_forms(req, n)})
     kept = [d for d in DIRS if req["directions"][d]["enabled"] and f"workflow:{n[d]}" in have]
-    m.append({"guide": "Step 9", "who": "agent+person", "what": "The agent writes the job settings (cft_onboard.py "
-              "config); you add the KMS-encrypted values (molb-util onboarding tool) and open the merge request"
+    m.append({"guide": "Step 9", "who": "agent+person", "what": "The agent opens the job settings merge request "
+              "(worktree off the latest origin/master, cft_onboard.py apply, commit, push); you add KMS values only "
+              "when new ones are needed, then get it merged and deployed"
               + (f". Existing workflow folder(s) {', '.join(f'`{n[d]}`' for d in kept)} stay: if the repo already "
                  "has them (reconcile.md), nothing changes for them" if kept else ""), "values": [],
               "forms": [config_form(req)]})
@@ -912,10 +931,11 @@ def plan_markdown(req, plan, ids=None, rec=None, marks=None) -> str:
 
 PROGRESS = "progress.json"       # person steps without an ID to record, marked done or skipped by `done`
 FINISHED = ("reused", "created", "recorded", "done", "skipped")
-ACTIVE = ("ready", "partial", "check", "error")      # the first of these in plan order is "now"
+ACTIVE = ("ready", "partial", "check", "error", "mr_open")   # the first of these in plan order is "now"
 STATE_TEXT = {"reused": "✅ in CFT (reused)", "created": "✅ created", "recorded": "✅ recorded", "done": "✅ done",
               "skipped": "⏭ skipped", "ready": "▶️ ready", "partial": "🔶 {k} of {t} recorded",
-              "waiting": "⏳ waiting", "blocked": "⛔ blocked", "check": "⚠️ check the portal", "error": "❌ failed"}
+              "waiting": "⏳ waiting", "blocked": "⛔ blocked", "check": "⚠️ check the portal", "error": "❌ failed",
+              "mr_open": "🔀 merge request open"}
 WAITS_ON_CALLS = ("Step 8", "Step 9", "Step 10")     # test, job settings, hand-over wait for every create
 
 
@@ -985,7 +1005,9 @@ def progress_rows(plan, ids=None, marks=None) -> list:
         if recs and not r["left"]:
             r["state"] = "recorded"
         elif not recs and mark.get("state") in ("done", "skipped"):
-            r["state"], r["note"] = mark["state"], mark.get("note")
+            r["state"], r["note"], r["mr"] = mark["state"], mark.get("note"), mark.get("mr")
+        elif not recs and mark.get("state") == "mr_open":
+            r["state"], r["mr"] = "mr_open", mark["mr"]
         elif r["waits"]:
             r["state"] = "waiting"
         else:
@@ -1003,7 +1025,10 @@ def _rows_ref(waits) -> str:
 def still_needed(r) -> str:
     st = r["state"]
     if st in FINISHED:
-        return f"— ({r['note']})" if r.get("note") else "—"
+        extra = "; ".join(x for x in (r.get("note"), r.get("mr") and f"merge request {r['mr']}") if x)
+        return f"— ({extra})" if extra else "—"
+    if st == "mr_open":
+        return f"review, merge and deploy of {r['mr']}, then you tell me (`done --row N`)"
     if st == "waiting":
         return "after " + _rows_ref(r["waits"])
     if st == "blocked":
@@ -1145,9 +1170,11 @@ def cmd_done(a):
             die("--skip needs --note: say why the step is not needed", 2)
         if r["state"] == "waiting" and not a.skip:
             die(f"row {a.row} waits for rows {_rows_ref(r['waits'])}: finish those first (or --skip --note WHY)", 2)
+        old = marks.get(r["key"]) or {}
         marks[r["key"]] = {"state": "skipped" if a.skip else "done", "at": now_utc(),
-                           **({"note": a.note} if a.note else {})}
-    (run / PROGRESS).write_text(json.dumps({"schema": SCHEMA, "marks": marks}, indent=2) + "\n")
+                           **({"note": a.note} if a.note else {}),
+                           **{k: old[k] for k in ("mr", "branch", "commit") if k in old}}
+    save_marks(run, marks)
     print(f"OK: row {a.row} {row_title(r)} -> " + ("not done" if a.undo else marks[r["key"]]["state"]))
     print(refresh_plan_md(run, req, plan, ids), end="")
 
@@ -1882,18 +1909,23 @@ def job_vars(code: str) -> dict:
             "receive_pgp": f"MOLB_SFTP_PGP_FILE_ENCRYPTION_{code}_RECEIVER_PRIVATE_KEY_BASE64"}
 
 
+def folder_lines(job: str, folder: str, encrypted: bool, v: dict, indent: int) -> list:
+    """One upload- (send) or download-folder (receive) entry at `indent` spaces."""
+    sp, key = " " * indent, ("encryption-key", "send_pgp") if job == "send" else ("decryption-key", "receive_pgp")
+    if not encrypted:
+        return [f"{sp}{folder}: {{}}  # no {key[0].split('-')[0]}"]
+    return [f"{sp}{folder}:", f"{sp}  {key[0]}: ${{{v[key[1]]}}}"]
+
+
 def send_block(code: str, folder: str, encrypted: bool, v: dict) -> list:
-    folder_lines = ([f"          {folder}:", f"            encryption-key: ${{{v['send_pgp']}}}"] if encrypted
-                    else [f"          {folder}: {{}}  # no encryption"])
-    return [f"      {code}:", "        root:", "        upload-folders:", *folder_lines,
+    return [f"      {code}:", "        root:", "        upload-folders:", *folder_lines("send", folder, encrypted, v, 10),
             "        sftp-credentials:", f"          username: ${{{v['user']}}}",
             f"          password: ${{{v['password']}}}", f"          privateKey: ${{{v['private_key']}}}"]
 
 
 def receive_block(code: str, folder: str, encrypted: bool, v: dict) -> list:
-    folder_lines = ([f"            {folder}:", f"              decryption-key: ${{{v['receive_pgp']}}}"] if encrypted
-                    else [f"            {folder}: {{}}  # no decryption"])
-    return [f"        {code}:", f"          agencyCode: {code}", "          download-folders:", *folder_lines,
+    return [f"        {code}:", f"          agencyCode: {code}", "          download-folders:",
+            *folder_lines("receive", folder, encrypted, v, 12),
             "          sftp-credentials:", f"            username: ${{{v['user']}}}",
             f"            password: ${{{v['password']}}}", f"            privateKey: ${{{v['private_key']}}}",
             "            passphrase:"]
@@ -1953,6 +1985,256 @@ def cmd_config(a):
     print(f"OK: {len(files)} file(s) -> {out}: {', '.join(files)}")
     for m in missing:
         print(f"missing: {m}; placeholder written, re-run config after `record`")
+
+
+# ---------------------------------------------------------------- apply (job settings into a monorepo worktree, Step 9)
+
+YML_PARENT = {"send": "integration.cft.agency", "receive": "integration.sftp.cft.agency"}
+FOLDERS_KEY = {"send": "upload-folders", "receive": "download-folders"}
+BASE_BRANCHES = ("master", "main")
+APPLY_FILE = "apply.json"
+NOT_READY = 3            # apply: the settings are written but Terragrunt values are missing (not ready to commit)
+
+
+def _ind(ln: str) -> int:
+    return len(ln) - len(ln.lstrip())
+
+
+def _is_key(ln: str) -> bool:
+    s = ln.strip()
+    return bool(s) and not s.startswith("#")
+
+
+def yaml_children(lines: list, i: int) -> tuple:
+    """Direct children of the mapping key on line i (-1 = top level), by indentation:
+    ([(key, line)], the line after the block's last content line, the children's indent or None)."""
+    base, kids, child, last = (-1 if i < 0 else _ind(lines[i])), [], None, i
+    for j in range(i + 1, len(lines)):
+        ln = lines[j]
+        if not _is_key(ln):
+            continue
+        if _ind(ln) <= base:
+            break
+        last, child = j, _ind(ln) if child is None else child
+        if _ind(ln) == child:
+            kids.append((ln.strip().split(":", 1)[0], j))
+    return kids, last + 1, child
+
+
+def yaml_find(lines: list, path: str):
+    """Line of the mapping key `a.b.c`, or None."""
+    i = -1
+    for part in path.split("."):
+        i = dict(yaml_children(lines, i)[0]).get(part)
+        if i is None:
+            return None
+    return i
+
+
+def yaml_folders(text: str, job: str, code: str) -> list:
+    lines = text.split("\n")
+    i = yaml_find(lines, f"{YML_PARENT[job]}.{code}.{FOLDERS_KEY[job]}")
+    return [] if i is None else [k for k, _ in yaml_children(lines, i)[0]]
+
+
+def apply_job(text: str, job: str, code: str, folder: str, encrypted: bool, v: dict) -> tuple:
+    """Add the agency's folder (or the whole agency block) to one job's application-<env>.yml text when missing;
+    everything else stays byte for byte. Returns (text, what changed or None when the folder is already there)."""
+    lines = text.split("\n")
+    parent = yaml_find(lines, YML_PARENT[job])
+    if parent is None:
+        raise ValueError(f"no `{YML_PARENT[job]}:` in the file: edit it by hand")
+    agencies, end, indent = yaml_children(lines, parent)
+    at = dict(agencies).get(code)
+    if at is None:
+        block = (send_block if job == "send" else receive_block)(code, folder, encrypted, v)
+        shift = (indent if indent is not None else _ind(lines[parent]) + 2) - _ind(block[0])
+        new = [" " * shift + b if shift >= 0 else b[-shift:] for b in block]
+        return "\n".join(lines[:end] + new + lines[end:]), f"added the {code} block with folder `{folder}`"
+    fk = dict(yaml_children(lines, at)[0]).get(FOLDERS_KEY[job])
+    if fk is None or lines[fk].split(":", 1)[1].split("#", 1)[0].strip():
+        raise ValueError(f"the {code} block has no plain `{FOLDERS_KEY[job]}:` mapping: edit it by hand")
+    folders, fend, find = yaml_children(lines, fk)
+    if folder in dict(folders):
+        return text, None
+    new = folder_lines(job, folder, encrypted, v, find if find is not None else _ind(lines[fk]) + 2)
+    beside = f" next to {', '.join(f'`{k}`' for k, _ in folders)}" if folders else ""
+    return ("\n".join(lines[:fend] + new + lines[fend:]),
+            f"added folder `{folder}` under {code} {FOLDERS_KEY[job]}{beside}")
+
+
+def yaml_parses(path: Path) -> str:
+    """`ok (…)`, `error: …` or `not checked: …` — PyYAML when installed, else Ruby's YAML (macOS)."""
+    try:
+        import yaml  # type: ignore
+    except ImportError:
+        yaml = None
+    if yaml:
+        try:
+            yaml.safe_load(path.read_text())
+            return "ok (PyYAML)"
+        except yaml.YAMLError as e:
+            return "error: " + str(e).splitlines()[0]
+    try:
+        r = subprocess.run(["ruby", "-ryaml", "-e", "YAML.load_file(ARGV[0])", str(path)],
+                           capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return "not checked: no YAML parser (PyYAML or ruby)"
+    return "ok (ruby)" if r.returncode == 0 else "error: " + ((r.stderr.strip().splitlines() or ["?"])[-1])
+
+
+def git(repo: Path, *args) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=60)
+
+
+def step_row(rows: list, guide: str):
+    return next((r for r in rows if "manual" in r and r["manual"]["guide"] == guide), None)
+
+
+def mr_text(req, rec, out: dict, rows: list, jira) -> tuple:
+    """Draft commit message and merge request description (the agent reviews them before use)."""
+    code, env, n = req["agency"]["code"], req["env"], names_for(req, rec)
+    jobs = out["jobs"]
+    subject = (f"[{jira}] " if jira else "") + f"Add CFT {env} job settings for {code}: " + ", ".join(
+        i["folder"] for i in jobs.values())
+    summary = [f"CFT onboarding of {code} on {env}" + (f" ({jira})" if jira else "")]
+    if ((rec or {}).get("decisions") or {}).get("channel") == "parallel":
+        summary.append(f"{code} keeps its existing channel and adds `{n['agency_app']}`: the old folder(s) stay")
+    for job, i in jobs.items():
+        summary.append(f"`{JOBS[job]}` {env}: " + (i["change"] or f"`{i['folder']}` already there, no change")
+                       + (f"; the job sends every {code} file to every folder under {code}"
+                          if job == "send" and i["change"] else ""))
+    tg_changed = [i["terragrunt"]["file"] for i in jobs.values() if i["terragrunt"]["changed"]]
+    summary.append(f"Terragrunt: KMS-encrypted values added in {', '.join(f'`{f}`' for f in tg_changed)}" if tg_changed
+                   else "No Terragrunt change: every variable the jobs read is already set")
+    summary.append(f"{env.capitalize()} only: the other environments are unchanged")
+    checks = [f"`cft_onboard.py apply`: each folder is under {code} in the job file; YAML "
+              + "; ".join(sorted({i['yaml'] for i in jobs.values()}))]
+    test = step_row(rows, "Step 8")
+    if test and test["state"] == "done":
+        checks.append("CFT Step 8 test: " + (test.get("note") or "done"))
+    tick = lambda xs: ", ".join(f"`{x}`" for x in xs)
+    after = [f"Deploy {tick(JOBS[j] for j in jobs)} to {env}, then check the next run's logs for the transfer of "
+             f"{tick(i['folder'] for i in jobs.values())}"]
+    body = "\n".join(["## Summary", *(f"- {s}" for s in summary), "", "## Validation", *(f"- {c}" for c in checks),
+                      "", "## After merge", *(f"- {s}" for s in after)]) + "\n"
+    return subject, body
+
+
+def cmd_apply(a):
+    run, repo = Path(a.run), Path(a.repo)
+    req, plan, ids = run_files(run)
+    rec = load_rec(run)
+    if git(repo, "rev-parse", "--is-inside-work-tree").stdout.strip() != "true":
+        die(f"--repo {repo}: not a git checkout of molb-monorepo", 2)
+    branch = git(repo, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+    if branch in BASE_BRANCHES + ("HEAD",):
+        die(f"--repo is on `{branch}`: make a fresh worktree on a new branch off the latest {a.base} first "
+            f"(`git fetch origin master`, then `git worktree add -b <team>/chore/<card>-<agency app>-cft-<env> <path> "
+            f"{a.base}`)", 2)
+    code, env, n = req["agency"]["code"], req["env"], names_for(req, rec)
+    yml, hcl = JOB_ENV[env]
+    v = job_vars(code)
+    targets = {DIR_JOB[d]: (d, f"{JOB_ROOT}/{JOBS[DIR_JOB[d]]}/src/main/resources/{yml}",
+                            f"{JOB_ROOT}/{JOBS[DIR_JOB[d]]}/{hcl}") for d in DIRS if req["directions"][d]["enabled"]}
+    allowed = {p for _, y, h in targets.values() for p in (y, h)}
+    dirty = [ln[3:] for ln in git(repo, "status", "--porcelain").stdout.splitlines() if ln[3:] not in allowed]
+    if dirty:
+        die("the worktree has other changes (" + ", ".join(dirty[:5]) + "): apply needs a worktree with only the "
+            "job settings changed", 2)
+    if git(repo, "merge-base", "--is-ancestor", a.base, "HEAD").returncode != 0:
+        print(f"warning: `{branch}` does not contain {a.base}: fetch, then branch off the latest {a.base}",
+              file=sys.stderr)
+    gobiz = ids["items"].get(f"app:{n['gobiz_app']}", {}).get("id")
+    changed = set(git(repo, "diff", "--name-only", a.base).stdout.split())      # vs the base: committed or not
+    prev = run / "job-config" / APPLY_FILE
+    jira = a.jira or (load_json(prev).get("jira") if prev.is_file() else None)
+    out = {"schema": SCHEMA, "at": now_utc(), "repo": str(repo), "branch": branch, "base": a.base, "jira": jira,
+           "head": git(repo, "rev-parse", "--short", "HEAD").stdout.strip(), "jobs": {}}
+    problems = []
+    for job, (d, ypath, hpath) in targets.items():
+        folder, enc, f = n[d], req["directions"][d]["encrypted"], repo / ypath
+        if not f.is_file():
+            die(f"{ypath}: not in {repo}", 2)
+        base = git(repo, "show", f"{a.base}:{ypath}")
+        try:
+            text, edit = apply_job(f.read_text(), job, code, folder, enc, v)
+            _, change = apply_job(base.stdout, job, code, folder, enc, v) if base.returncode == 0 else (None, edit)
+        except ValueError as e:
+            die(f"{ypath}: {e}", 2)
+        if edit:
+            f.write_text(text)
+        info = {"file": ypath, "folder": folder, "change": change,
+            "in_place": folder in yaml_folders(f.read_text(), job, code), "yaml": yaml_parses(f)}
+        h = repo / hpath
+        htext = h.read_text() if h.is_file() else ""
+        names = [v["user"], v["password"], v["private_key"]] + ([v["send_pgp" if job == "send" else "receive_pgp"]]
+                                                                 if enc else [])
+        tg = {"file": hpath, "missing": [x for x in names if not re.search(rf"^\s*{x}\s*=", htext, re.M)],
+              "changed": hpath in changed}
+        u = re.search(rf'^\s*{v["user"]}\s*=\s*"([^"]*)"', htext, re.M)
+        if u and gobiz and u.group(1) != gobiz:
+            problems.append(f"{hpath}: {v['user']} is not the clientId of `{n['gobiz_app']}` ({gobiz})")
+        if "<KMS ciphertext" in htext:
+            problems.append(f"{hpath}: a `<KMS ciphertext …>` placeholder was pasted: put the real KMS value there")
+        if not info["in_place"]:
+            problems.append(f"{ypath}: `{folder}` is not under {code} {FOLDERS_KEY[job]} after the edit")
+        if info["yaml"].startswith("error"):
+            problems.append(f"{ypath}: YAML {info['yaml']}")
+        info["terragrunt"] = tg
+        out["jobs"][job] = info
+    missing = {j: i["terragrunt"]["missing"] for j, i in out["jobs"].items() if i["terragrunt"]["missing"]}
+    out["ready_to_commit"] = not problems and not missing
+    marks = load_marks(run)
+    subject, body = mr_text(req, rec, out, progress_rows(plan, ids, marks), jira)
+    cfg = run / "job-config"
+    cfg.mkdir(parents=True, exist_ok=True)
+    (cfg / APPLY_FILE).write_text(json.dumps({**out, "problems": problems}, indent=2) + "\n")
+    (cfg / "commit-message.txt").write_text(subject + "\n\n" + body)
+    (cfg / "mr-description.md").write_text(body)
+    for job, i in out["jobs"].items():
+        print(f"{job}: {i['file']}: {i['change'] or 'no change (already there)'}; YAML {i['yaml']}; Terragrunt "
+              + (f"missing {', '.join(i['terragrunt']['missing'])}" if i["terragrunt"]["missing"] else "all set"))
+    stat = git(repo, "diff", "--stat", a.base).stdout.strip()
+    print(stat or "no change in the worktree")
+    print(f"draft: {cfg / 'commit-message.txt'}, {cfg / 'mr-description.md'}")
+    if problems:
+        for p in problems:
+            print(f"problem: {p}", file=sys.stderr)
+        sys.exit(2)
+    if missing:
+        print(f"not ready to commit: Terragrunt values missing ({'; '.join(f'{j}: ' + ', '.join(m) for j, m in missing.items())})"
+              f": run molb-util `npm run generate-terragrunt-config` and paste the KMS values into the worktree's "
+              f"{hcl} (never plain text), then re-run apply", file=sys.stderr)
+        sys.exit(NOT_READY)
+    files = sorted({i["file"] for i in out["jobs"].values() if i["change"]}
+                   | {i["terragrunt"]["file"] for i in out["jobs"].values() if i["terragrunt"]["changed"]})
+    if not stat:
+        print(f"OK: nothing to change, {a.base} already has these settings (no merge request needed)")
+    elif git(repo, "status", "--porcelain").stdout.strip():
+        print("OK: ready to commit: " + " ".join(files))
+    else:
+        print(f"OK: already committed on `{branch}`: push it and open the merge request")
+
+
+def save_marks(run: Path, marks: dict):
+    (run / PROGRESS).write_text(json.dumps({"schema": SCHEMA, "marks": marks}, indent=2) + "\n")
+
+
+def cmd_mr(a):
+    run = Path(a.run)
+    req, plan, ids = run_files(run)
+    marks = load_marks(run)
+    r = step_row(progress_rows(plan, ids, marks), "Step 9")
+    if r is None:
+        die("the plan has no Step 9 (job settings) row", 2)
+    if not re.fullmatch(r"https://[^\s/]+/\S+/-/merge_requests/\d+", a.url):
+        die("--url: expected a GitLab merge request URL (https://…/-/merge_requests/N)", 2)
+    marks[r["key"]] = {"state": "mr_open", "at": now_utc(), "mr": a.url,
+                       **({"branch": a.branch} if a.branch else {}), **({"commit": a.commit} if a.commit else {})}
+    save_marks(run, marks)
+    print(f"OK: row {r['n']} {row_title(r)} -> merge request open: {a.url}")
+    print(refresh_plan_md(run, req, plan, ids), end="")
 
 
 # ---------------------------------------------------------------- report
@@ -2157,6 +2439,20 @@ def main(argv=None):
     p.add_argument("run")
     p.add_argument("--out", required=True)
     p.set_defaults(fn=cmd_config)
+
+    p = sub.add_parser("apply", help="put the job settings into a molb-monorepo worktree (new branch) and check them")
+    p.add_argument("run")
+    p.add_argument("--repo", required=True, help="molb-monorepo worktree on a new branch off the latest origin/master")
+    p.add_argument("--base", default="origin/master", help="ref the branch must contain (default origin/master)")
+    p.add_argument("--jira", help="Jira key for the draft commit message and merge request")
+    p.set_defaults(fn=cmd_apply)
+
+    p = sub.add_parser("mr", help="record the job settings merge request on the Step 9 row")
+    p.add_argument("run")
+    p.add_argument("--url", required=True)
+    p.add_argument("--branch")
+    p.add_argument("--commit")
+    p.set_defaults(fn=cmd_mr)
 
     p = sub.add_parser("report", help="run report (Markdown)")
     p.add_argument("run")
