@@ -710,6 +710,57 @@ def test_forms(req, n) -> list:
     return out
 
 
+def test_checks(req, n) -> list:
+    """What makes the Step 8 test fully verified, one check per fact, per direction: who does it, whether it can be
+    done before the hand-over (Step 10) or needs the agency's account details from it, and how to get its evidence.
+    Evidence proves a check when it covers it (`cft_evidence.py render|blur --covers KEY`) with verdict pass."""
+    env, out = req["env"], []
+    g2a, a2g = req["directions"]["gobiz_to_agency"], req["directions"]["agency_to_gobiz"]
+    via = (f"over HTTPS ({HTTPS_HOST[req['zone']]}) with the Client Id and Client Secret from the hand-over zip"
+           if req["protocol"] == "HTTPS" else f"over SFTP ({SFTP_HOST}) as `{n['agency_app']}` with its own key")
+    agency_says = ("After the hand-over the agency confirms it on the card (a reply or its screenshot) → give me the "
+                   "screenshot: I blur it and log it (`cft_evidence.py blur … --covers {key}`)")
+
+    def logs(f, enc, key):
+        return (f"{portal_at(env, 'Logs')} → Filter Workflows by → Workflow Name `{f}` → the test file's row shows "
+                "File Status `FileClean`" + (", Decrypt Status `Success` and Encrypt Status `Success`" if enc else "")
+                + " → screenshot the table with the filter on (no other agency's files) → give it to me: I blur it "
+                f"and log it (`cft_evidence.py blur … --covers {key}`)")
+
+    def add(key, what, who, before, how):
+        out.append({"key": key, "what": what, "who": who, "before_handover": before, "how": how.format(key=key)})
+
+    if g2a["enabled"]:
+        f, enc = n["gobiz_to_agency"], g2a["encrypted"]
+        add("g2a-upload", f"GoBiz uploads a test file{' encrypted to KEY 1' if enc else ''} to `{f}` as "
+            f"`{n['gobiz_app']}`", "🤖 agent (your permission) or 👤 you", True,
+            f"Step 8.2 in the terminal: `put` the test file in `{f}`, then `ls` shows it → the agent's capture "
+            "(`cft_evidence.py capture` → `render … --covers {key}`), or your terminal screenshot (`blur … --covers {key}`)")
+        add("g2a-cft-logs", "CFT received and processed it: File Status FileClean"
+            + (", decrypted with KEY 1 and encrypted with the agency's key" if enc else ""), "👤 you", True,
+            logs(f, enc, "{key}"))
+        if req["webhook"]["wanted"]:
+            add("g2a-webhook", "The agency's webhook got CFT's call for the test file", "🏢 agency", False, agency_says)
+        add("g2a-agency-download", f"The agency downloads the test file from `{f}` {via}"
+            + (" and decrypts it with its own key" if enc else ""), "🏢 agency", False, agency_says)
+    if a2g["enabled"]:
+        f, enc = n["agency_to_gobiz"], a2g["encrypted"]
+        add("a2g-agency-upload", f"The agency uploads a test file to `{f}` {via}", "🏢 agency", False, agency_says)
+        add("a2g-cft-logs", "CFT received and processed it: File Status FileClean", "👤 you", False, logs(f, enc, "{key}"))
+        add("a2g-gobiz-download", f"GoBiz downloads it from `{f}` as `{n['gobiz_app']}`"
+            + (" and decrypts it with the GoBiz key" if enc else ""), "🤖 agent (your permission) or 👤 you", False,
+            f"Step 8.3 in the terminal: `get` the file from `{f}` → the agent's capture (`render … --covers {{key}}`) "
+            "or your terminal screenshot (`blur … --covers {key}`)")
+    return out
+
+
+def run_checks(run: Path) -> list:
+    """test_checks of a run folder (request.json + the reconcile names)."""
+    req, _plan, _ids = run_files(run)
+    rec = load_rec(run) if (run / "reconcile.json").exists() else None
+    return test_checks(req, names_for(req, rec))
+
+
 def config_form(req) -> dict:
     env = req["env"]
     return form("Job settings", "molb-monorepo (the agent opens the merge request)", steps=[
@@ -2331,12 +2382,17 @@ def secret_var(own: str, field: str, n: dict) -> str:
 def evidence_lines(run: Path) -> list:
     """The run's verification log (cft_evidence.py), one row per screenshot / recording set."""
     log_path = run / "evidence" / "evidence.json"
-    if not log_path.is_file():
-        return [f"- none recorded yet: `cft_evidence.py capture {run} …` (agent checks) or `blur` (a person's screenshots)"]
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import cft_evidence  # noqa: E402  (imports cft_onboard lazily, so no cycle at load time)
+    log = cft_evidence.load_log(run / "evidence")
+    checks = ["", "### Step 8 checks (fully verified = every check ✅)", ""] + cft_evidence.checks_table(
+        cft_evidence.check_status(run, log), cft_evidence.uncovered(log))
+    if not log_path.is_file():
+        return [f"- none recorded yet: `cft_evidence.py capture {run} …` (agent checks) or `blur` (a person's "
+                "screenshots)"] + checks
     return cft_evidence.rows_table(json.loads(log_path.read_text())) + [
-        "", "Files in `evidence/` (critical data blurred); unblurred originals in `evidence/raw/` are never attached."]
+        "", "Files in `evidence/` (critical data blurred); unblurred originals in `evidence/raw/` are never attached."
+    ] + checks
 
 
 def report_markdown(run: Path, req, plan, ids, calls, config_dir, recon=None) -> str:

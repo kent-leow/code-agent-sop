@@ -10,17 +10,22 @@
         The password: 10 letters and digits -> <key folder>/zip-password.<zip without .zip>.txt (0600)
         [+ the clipboard]. A zip already there is kept unless --force (refused once it is attached to Jira).
         --agency-key-file: the agency's PGP public key (portal KEY of agency-to-GoBiz files), when the form has it.
-  attach <run> --issue KEY [--update]
-        Uploads the zip to the Jira issue (one POST; jira_publish retries only an HTTP 429) and checks it is listed,
-        then the blurred screenshot(s) of the Step 8 test (<run>/evidence/, verdict pass or partial: the redacted
-        upload / download capture) the same way, then posts one comment that links the attachment, lists what is in
-        it (file and field names, no values), says the password is sent separately (never on the card) and shows each
-        test screenshot with its verdict and caption. Same name and size already attached -> not uploaded again; same
-        name, other size -> refused; the comment already there (its marker line) with the same text -> not posted
-        again; with other text (e.g. the test evidence came later) -> left as it is unless --update, which edits that
-        comment in place (its old text kept in handover/comment-<id>.<UTC>.bak.json). -> handover.json.
-  preview <run>
-        Prints the comment `attach` would post and the files it would attach (no network, no secret).
+  attach <run> --issue KEY [--update] [--accept-open REASON]
+        Gate first (no network): every Step 8 check that can be done before the hand-over (cft_evidence.py `checks`:
+        the GoBiz upload, the portal Logs) must be verified by evidence that covers it with verdict pass; one open
+        or failed -> refused (exit 2) with how to close it, unless --accept-open REASON (the developer's explicit
+        decision; the comment then lists them as not verified with the reason). Then uploads the zip to the Jira
+        issue (one POST; jira_publish retries only an HTTP 429) and checks it is listed, then the blurred .png of each
+        verified check the same way, then posts one comment that links the attachment, lists what is in it (file and
+        field names, no values), says the password is sent separately (never on the card), shows each verified check
+        with its screenshot(s) and asks the agency to confirm the checks that need these account details (webhook,
+        download / upload). Same name and size already attached -> not uploaded again; same name, other size ->
+        refused before any upload; the comment already there (its marker line) with the same text -> not posted
+        again; with other text -> left as it is unless --update, which edits that comment in place (its old text
+        kept in handover/comment-<id>.<UTC>.bak.json). -> handover.json.
+  preview <run> [--accept-open REASON]
+        The Step 8 checks (verified / open / after the hand-over, how to close each open one), whether `attach` would
+        post, the files and the comment text (no network, no secret).
   password <run> [--clipboard]
         Prints the zip password (only when the developer asks for it in the chat), or copies it to the clipboard.
 
@@ -54,7 +59,6 @@ PW_LEN = 10
 ALNUM = string.ascii_letters + string.digits
 ISSUE = re.compile(r"^[A-Z][A-Z0-9]+-\d+$")
 TEST_STEP = "Step 8"
-SHOWN = {"pass": "verified", "partial": "partly verified"}   # a failed or unrendered check is never in the hand-over
 CURL_GUIDE = "https://docs.developer.tech.gov.sg/docs/cft-user-guide/integrations/testing-with-curl"
 EXPECT = """log_user 0
 set timeout 30
@@ -235,44 +239,72 @@ def jira_module():
     return jp
 
 
-def test_shots(run: Path):
-    """The Step 8 test screenshots to show with the hand-over: (shots, skipped). Only the blurred .png kept at the top
-    of <run>/evidence/ (never raw/, .cast, .txt, .html) of an item with verdict pass or partial."""
-    p = run / "evidence" / "evidence.json"
-    shots, skipped = [], []
-    for it in (co.load_json(p).get("items", []) if p.exists() else []):
-        if not str(it.get("step", "")).startswith(TEST_STEP):
-            continue
-        pngs = [f for f in it.get("files", []) if f.endswith(".png") and (run / "evidence" / f).is_file()]
-        if it.get("verdict") not in SHOWN or not pngs:
-            skipped.append(f"{it['id']} ({it.get('verdict') or 'no verdict'}{'' if pngs else ', no screenshot'})")
-            continue
-        shots += [{"id": it["id"], "file": f, "path": run / "evidence" / f, "verdict": it["verdict"],
-                   "caption": it.get("caption", "")} for f in pngs]
-    return shots, skipped
+def test_state(run: Path) -> dict:
+    """Step 8 for the hand-over (cft_evidence.check_status): every check, the ones that block the hand-over (open or
+    failed: nothing posted while one is left, unless the developer accepts it with a reason), and per verified check
+    the blurred .png of the evidence that proves it (kept at the top of evidence/: never raw/, .mp4, .cast, .txt)."""
+    import cft_evidence as ce
+    log = ce.load_log(run / "evidence")
+    status = ce.check_status(run, log)
+    items = {it["id"]: it for it in log["items"]}
+    for c in status:
+        c["shots"] = [{"id": i, "file": f, "path": run / "evidence" / f, "caption": items[i].get("caption", "")}
+                      for i in (c["by"] if c["state"] == "verified" else [])
+                      for f in items[i]["files"] if f.endswith(".png") and (run / "evidence" / f).is_file()]
+    shots = list({s["file"]: s for c in status for s in c["shots"]}.values())
+    return {"status": status, "blocking": [c for c in status if c["state"] in ("open", "failed")], "shots": shots,
+            "table": ce.checks_table(status, ce.uncovered(log))}
 
 
-def comment_body(req, n, spec, shots=()) -> str:
-    """Jira wiki markup: the attachment, what is in it (names only), that the password comes separately, and the
-    Step 8 test screenshots (already blurred) with their verdict and caption."""
-    esc = jira_module().esc
+def wiki(text: str) -> str:
+    """Free text for Jira wiki: escaped, `code` spans as {{monospace}}."""
+    return re.sub(r"`([^`]+)`", lambda m: "{{" + m.group(1) + "}}", jira_module().esc(text))
+
+
+def comment_body(req, n, spec, state=None, accepted=None) -> str:
+    """Jira wiki markup: the attachment, what is in it (names only), that the password comes separately, then the
+    Step 8 test: each check GoBiz verified before the hand-over with its blurred screenshot(s), any the developer
+    accepted as open (with the reason), and the checks the agency is asked to confirm with these account details."""
     code, env, proto = req["agency"]["code"].upper(), req["env"], req["protocol"]
     lines = [f"h4. CFT {env} hand-over: {code} ({n['agency_app']}, {proto})",
              f"[^{spec['zip']}] — password-protected zip with {code}'s CFT {env} account details for {{{{{n['agency_app']}}}}}:",
              f"* {spec['cred']}: {', '.join(k for k, _ in spec['fields'])}"]
     if spec["key_file"]:
         lines.append(f"* {spec['key_file']}: {code}'s PGP public key for agency-to-GoBiz files")
-    lines.append("The *zip password will be sent separately* (Slack), never on this card.")
+    lines += ["", "The *zip password will be sent separately* (Slack), never on this card."]
     if proto == "HTTPS":
         lines.append(f"Test the endpoint with the CFT curl guide: {CURL_GUIDE}")
-    if shots:
-        lines.append(f"h5. Connection test ({TEST_STEP}): GoBiz side")
-        for i, s in enumerate(shots, 1):
-            lines.append(f"{i}. *{SHOWN[s['verdict']].capitalize()}* — {{{{{s['id']}}}}}: {esc(s['caption'])}")
-            lines.append(f"!{s['file']}|width=720!")
-        lines.append("_Redacted terminal capture: secrets, keys and emails are blurred before the screenshot is made._")
-    lines.append("{color:#97a0af}" + marker(spec["zip"]) + "{color}")
+    status = (state or {}).get("status", [])
+    done, shown = [c for c in status if c["state"] == "verified" and c["before_handover"]], set()
+    if done:
+        lines += ["", f"h5. Connection test ({TEST_STEP}): verified by GoBiz before this hand-over"]
+        for c in done:
+            lines.append(f"# *Verified* — {wiki(c['what'])}")
+            for s in c["shots"]:
+                if s["file"] not in shown:
+                    shown.add(s["file"])
+                    lines += [f"!{s['file']}|width=720!", f"_{wiki(s['caption'])}_"]
+        lines += ["", "_Screenshots are blurred: secrets, keys and emails are removed before they are kept._"]
+    if accepted:
+        lines += ["", "h5. Not verified before this hand-over"]
+        lines += [f"# {wiki(c['what'])}" for c in (state or {}).get("blocking", [])]
+        lines += [f"_Reason: {wiki(accepted)}_"]
+    ask = [c for c in status if c["state"] != "verified" and not c["before_handover"]]
+    if ask:
+        lines += ["", f"h5. Please confirm on this card ({code}, with the account details in the zip)"]
+        lines += [f"# {wiki(c['what'])}" for c in ask]
+        lines.append(f"_Reply here (a screenshot helps). The {env} onboarding is fully verified once these are "
+                     "confirmed._")
+    lines += ["", "{color:#97a0af}" + marker(spec["zip"]) + "{color}"]
     return "\n".join(lines)
+
+
+def gate(state: dict, accepted) -> None:
+    """The hand-over waits until Step 8 is verified as far as it can be before it (no `partly verified` post)."""
+    if state["blocking"] and not accepted:
+        die("Step 8 is not fully verified before the hand-over, so nothing is posted yet:\n"
+            + "\n".join(state["table"]) + "\nClose the open check(s) above (then `preview` again), or, only on the "
+            "developer's explicit decision, --accept-open REASON (the comment then lists them as not verified)", 2)
 
 
 def same_text(a: str, b: str) -> bool:
@@ -310,12 +342,12 @@ def cmd_attach(a):
             h["password_file"] = str(pf)
     elif h.get("sha256") != sha256(zp):
         die(f"{zp} changed since `build` (sha256 differs): build it again", 2)
+    ts = test_state(run)
+    gate(ts, a.accept_open)   # before any network call
+    shots = ts["shots"]
     jp = jira_module()
     jp.BASE = jp.env("JIRA_BASE_URL").rstrip("/")
     jp.AUTH = "Basic " + base64.b64encode(f"{jp.env('JIRA_EMAIL')}:{jp.env('JIRA_TOKEN')}".encode()).decode()
-    shots, skipped = test_shots(run)
-    for s in skipped:
-        print(f"NOTE: {TEST_STEP} evidence not shown in the hand-over: {s}", file=sys.stderr)
 
     def listed():
         res = jp.api("GET", f"/rest/api/2/issue/{a.issue}?fields=attachment") or {}
@@ -345,10 +377,12 @@ def cmd_attach(a):
                              "url": f"{jp.BASE}/browse/{a.issue}"}
         save_handover(run, h)
         print(f"OK: {name} {state} on {a.issue} (attachment {att[name]}, {size} B)")
-    h["evidence"] = [{"evidence": s["id"], "file": s["file"], "attachment": att[s["file"]], "verdict": s["verdict"]}
-                     for s in shots]
+    h["evidence"] = [{"evidence": s["id"], "file": s["file"], "attachment": att[s["file"]]} for s in shots]
+    h["test"] ={c["key"]: c["state"] for c in ts["status"]}
+    if a.accept_open:
+        h["accepted_open"] = {"checks": [c["key"] for c in ts["blocking"]], "reason": a.accept_open, "at": co.now_utc()}
     save_handover(run, h)
-    body = comment_body(req, n, spec, shots)
+    body = comment_body(req, n, spec, ts, a.accept_open if ts["blocking"] else None)
     cm = find_comment(jp, a.issue, marker(spec["zip"]))
     current = True   # the comment on the card has this run's text (screenshots included)
     if not cm:
@@ -383,14 +417,18 @@ def cmd_attach(a):
 def cmd_preview(a):
     run = Path(a.run)
     req, n, spec, _items = spec_of(run)
-    shots, skipped = test_shots(run)
+    ts = test_state(run)
     zp = run / "handover" / spec["zip"]
+    print(f"## {TEST_STEP} checks\n")
+    print("\n".join(ts["table"]))
+    ready = not ts["blocking"] or a.accept_open
+    print(f"\nReady to post: {'yes' if not ts['blocking'] else 'only as accepted open' if ready else 'NO'}"
+          + ("" if ready else f" — `attach` refuses until {', '.join(c['key'] for c in ts['blocking'])} "
+             "is verified (or --accept-open REASON on the developer's explicit decision)"))
     print(f"Attach: {spec['zip']} ({zp.stat().st_size if zp.is_file() else 'not built yet'} B)"
-          + "".join(f" · {s['file']} ({s['path'].stat().st_size} B, {s['verdict']})" for s in shots))
-    for s in skipped:
-        print(f"Not shown: {s}")
+          + "".join(f" · {s['file']} ({s['path'].stat().st_size} B)" for s in ts["shots"]))
     print("--- comment ---")
-    print(comment_body(req, n, spec, shots))
+    print(comment_body(req, n, spec, ts, a.accept_open if ts["blocking"] else None))
 
 
 def cmd_password(a):
@@ -421,6 +459,9 @@ def main():
     t.add_argument("--update", action="store_true", help="edit the hand-over comment in place when its text differs")
     v = sub.add_parser("preview")
     v.add_argument("run")
+    for x in (t, v):
+        x.add_argument("--accept-open", metavar="REASON",
+                       help="post although Step 8 checks are open (only on the developer's explicit decision)")
     w = sub.add_parser("password")
     w.add_argument("run")
     w.add_argument("--clipboard", action="store_true")

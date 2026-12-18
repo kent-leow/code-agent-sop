@@ -1564,10 +1564,19 @@ class Handover(Base):
         _r, pw = self.built()
         state, jira = self.jira()
         r = self.handover("attach", str(self.run_dir), "--issue", "MOLBLT-1", **jira)
+        self.assertEqual(r.returncode, 2)                                  # Step 8 not verified: nothing sent
+        self.assertIn("not fully verified before the hand-over", r.stderr)
+        self.assertIn("g2a-cft-logs", r.stderr)
+        self.assertEqual((state["posts"], state["comments"]), (0, []))
+        r = self.handover("attach", str(self.run_dir), "--issue", "MOLBLT-1", "--accept-open", "test run", **jira)
         self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("h5. Not verified before this hand-over", state["comments"][0]["body"])
+        self.assertIn("_Reason: test run_", state["comments"][0]["body"])
+        self.assertEqual(json.loads((self.zip.parent / "handover.json").read_text())["accepted_open"]["checks"],
+                         ["g2a-upload", "g2a-cft-logs"])
         self.assertIn("attached on MOLBLT-1 (attachment 10001", r.stdout)
         self.assertEqual(state["att"][0]["size"], self.zip.stat().st_size)
-        r2 = self.handover("attach", str(self.run_dir), "--issue", "MOLBLT-1", **jira)
+        r2 = self.handover("attach", str(self.run_dir), "--issue", "MOLBLT-1", "--accept-open", "test run", **jira)
         self.assertIn("already attached", r2.stdout)
         self.assertEqual(state["posts"], 1)
         self.assertIn("comment posted on MOLBLT-1 (comment 20001", r.stdout)
@@ -1599,53 +1608,69 @@ class Handover(Base):
         (ev / "raw" / "V7-sftp-upload.png").write_bytes(b"\x89PNG unblurred")
         (ev / "evidence.json").write_text(json.dumps({"schema": 1, "items": items}))
 
-    def test_attach_shows_the_step8_screenshots_and_updates_an_older_comment(self):
+    def test_partly_verified_is_not_posted_and_verified_checks_show_their_screenshots(self):
         self.built()
         state, jira = self.jira()
         step8 = "Step 8: Test the connection and a file transfer with the agency"
-        r = self.handover("attach", str(self.run_dir), "--issue", "MOLBLT-1", **jira)   # before the test evidence
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertNotIn("Connection test", state["comments"][0]["body"])
-        self.evidence_log([
-            {"id": "V7-sftp-upload", "row": 7, "step": step8, "verdict": "partial", "files": ["V7-sftp-upload.cast",
-             "V7-sftp-upload.txt", "V7-sftp-upload.png", "V7-sftp-upload.mp4"],
-             "caption": "Uploaded 100% [listed]; portal Logs open"},
-            {"id": "V7-sftp-download", "row": 7, "step": step8, "verdict": "fail", "files": ["V7-sftp-download.png"]},
-            {"id": "V2-read-app", "row": 2, "step": "Step 4.2", "verdict": "pass", "files": ["V2-read-app.png"]}])
+        r = self.handover("attach", str(self.run_dir), "--issue", "MOLBLT-1", "--accept-open", "older run", **jira)
+        self.assertEqual(r.returncode, 0, r.stderr)                         # an older comment, posted as accepted open
+        up = {"id": "V7-sftp-upload", "row": 7, "step": step8, "kind": "terminal", "verdict": "partial",
+              "files": ["V7-sftp-upload.cast", "V7-sftp-upload.txt", "V7-sftp-upload.png", "V7-sftp-upload.mp4"],
+              "caption": "Uploaded 100%; portal Logs open"}
+        self.evidence_log([up])
         prev = self.handover("preview", str(self.run_dir))
         self.assertEqual(prev.returncode, 0, prev.stderr)
-        self.assertIn("V7-sftp-upload.png", prev.stdout)
-        self.assertIn("Not shown: V7-sftp-download (fail)", prev.stdout)
+        self.assertIn("Ready to post: NO", prev.stdout)
+        self.assertIn("V7-sftp-upload` (partial) names no check yet", prev.stdout)   # the guide, not a post
+        self.assertIn("Filter Workflows by", prev.stdout)
+        r = self.handover("attach", str(self.run_dir), "--issue", "MOLBLT-1", "--update", **jira)
+        self.assertEqual(r.returncode, 2)                                   # partly verified: nothing posted
+        self.assertEqual((state["puts"], state["posts"]), (0, 1))
+        self.evidence_log([up, {**up, "id": "V7-sftp-upload-v2", "verdict": "pass", "covers": ["g2a-upload"],
+                                "files": ["V7-sftp-upload-v2.png"], "caption": "Uploaded 100% [listed]"},
+                           {"id": "V7-portal-logs", "row": 7, "step": step8, "kind": "screenshot", "verdict": "pass",
+                            "covers": ["g2a-cft-logs"], "files": ["V7-portal-logs.png"],
+                            "caption": "FileClean, Decrypt Success, Encrypt Success"},
+                           {"id": "V7-sftp-download", "row": 7, "step": step8, "verdict": "fail", "covers": [],
+                            "files": ["V7-sftp-download.png"]},
+                           {"id": "V2-read-app", "row": 2, "step": "Step 4.2", "verdict": "pass", "covers": [],
+                            "files": ["V2-read-app.png"]}])
+        self.assertIn("Ready to post: yes", self.handover("preview", str(self.run_dir)).stdout)
         r = self.handover("attach", str(self.run_dir), "--issue", "MOLBLT-1", **jira)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("already there with other text, left as it is", r.stdout)
         self.assertEqual(state["puts"], 0)
-        self.assertEqual(sorted(a["filename"] for a in state["att"]), ["V7-sftp-upload.png", "nea-https.staging.zip"])
+        self.assertEqual(sorted(a["filename"] for a in state["att"]),
+                         ["V7-portal-logs.png", "V7-sftp-upload-v2.png", "nea-https.staging.zip"])
         r = self.handover("attach", str(self.run_dir), "--issue", "MOLBLT-1", "--update", **jira)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("updated in place", r.stdout)
-        self.assertIn("V7-sftp-upload.png already attached", r.stdout)
-        self.assertEqual((state["puts"], len(state["comments"]), state["posts"]), (1, 1, 2))   # zip + 1 screenshot
+        self.assertEqual((state["puts"], len(state["comments"]), state["posts"]), (1, 1, 3))   # zip + 2 screenshots
         body = state["comments"][0]["body"]
-        self.assertIn("!V7-sftp-upload.png|width=720!", body)
-        self.assertIn("*Partly verified* — {{V7-sftp-upload}}: Uploaded 100% \\[listed\\]; portal Logs open", body)
-        for absent in ("V7-sftp-download", "V2-read-app", ".mp4", ".cast", "raw/"):
+        self.assertIn("h5. Connection test (Step 8): verified by GoBiz before this hand-over", body)
+        self.assertIn("# *Verified* — GoBiz uploads a test file", body)
+        self.assertIn("!V7-sftp-upload-v2.png|width=720!\n_Uploaded 100% \\[listed\\]_", body)
+        self.assertIn("# *Verified* — CFT received and processed it", body)
+        self.assertIn("!V7-portal-logs.png|width=720!", body)
+        self.assertIn("h5. Please confirm on this card", body)
+        self.assertIn("downloads the test file from {{gobiz-to-nea-https-stg}} over HTTPS", body)
+        for absent in ("artly", "Not verified", "V7-sftp-upload.png", "V7-sftp-download", "V2-read-app", ".mp4",
+                       ".cast", "raw/"):
             self.assertNotIn(absent, body)
-        self.assertIn("[^nea-https.staging.zip]", body)
         h = json.loads((self.zip.parent / "handover.json").read_text())
-        self.assertEqual(h["comment"]["evidence"], ["V7-sftp-upload.png"])
-        self.assertEqual([e["attachment"] for e in h["evidence"]], ["10002"])
+        self.assertEqual(h["comment"]["evidence"], ["V7-sftp-upload-v2.png", "V7-portal-logs.png"])
+        self.assertEqual(h["test"]["g2a-cft-logs"], "verified")
         bak = list(self.zip.parent.glob("comment-20001.*.bak.json"))
         self.assertEqual(len(bak), 1)
-        self.assertNotIn("Connection test", json.loads(bak[0].read_text())["body"])
+        self.assertIn("Not verified before this hand-over", json.loads(bak[0].read_text())["body"])
         r = self.handover("attach", str(self.run_dir), "--issue", "MOLBLT-1", "--update", **jira)
         self.assertIn("comment already there, not posted again", r.stdout)
         self.assertEqual(state["puts"], 1)
-        (self.run_dir / "evidence" / "V7-sftp-upload.png").write_bytes(b"\x89PNG other size")
+        (self.run_dir / "evidence" / "V7-portal-logs.png").write_bytes(b"\x89PNG other size")
         r = self.handover("attach", str(self.run_dir), "--issue", "MOLBLT-1", **jira)
         self.assertEqual(r.returncode, 2)
-        self.assertIn("V7-sftp-upload.png", r.stderr)
-        self.assertEqual(state["posts"], 2)                                       # nothing uploaded on a clash
+        self.assertIn("V7-portal-logs.png", r.stderr)
+        self.assertEqual(state["posts"], 3)                                       # nothing uploaded on a clash
 
     def test_step10_form_offers_the_agent_with_permission(self):
         md = (self.run_dir / "run-plan.md").read_text()
@@ -1717,6 +1742,43 @@ class Evidence(Base):
 
     def ev_text(self) -> str:
         return "".join(p.read_text(errors="replace") for p in self.ev.rglob("*") if p.is_file())
+
+    def test_checks_say_what_fully_verified_means_and_covers_is_strict(self):
+        self.assertEqual(self.capture("echo 'Uploading test.pdf.pgp 100%'\n").returncode, 0)
+        r = self.evidence("render", str(self.run_dir), "--id", "V7-sftp-upload", "--verdict", "partial",
+                          "--caption", "c", "--covers", "g2a-upload")
+        self.assertEqual(r.returncode, 2)                                   # covers proves: pass or fail only
+        self.assertIn("--covers needs --verdict pass", r.stderr)
+        r = self.evidence("render", str(self.run_dir), "--id", "V7-sftp-upload", "--verdict", "pass",
+                          "--caption", "c", "--covers", "nope")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("g2a-upload", r.stderr)                              # names the run's checks
+        self.assertEqual(self.evidence("render", str(self.run_dir), "--id", "V7-sftp-upload", "--verdict", "partial",
+                                       "--caption", "upload; Logs open").returncode, 0)
+        (self.ev / "V7-sftp-upload.png").write_bytes(b"\x89PNG old")
+        self.evidence("attach", str(self.run_dir), "--id", "V7-sftp-upload", "--file", str(self.ev / "V7-sftp-upload.png"))
+        out = self.evidence("checks", str(self.run_dir)).stdout
+        self.assertIn("| `g2a-upload` |", out)
+        self.assertIn("👉 open — do it before the hand-over", out)
+        self.assertIn("V7-sftp-upload` (partial) names no check yet", out)  # how to fix an old item
+        self.assertIn("Filter Workflows by", out)                           # how to close the Logs check
+        self.assertIn("⏳ after the hand-over (agency)", out)
+        r = self.evidence("render", str(self.run_dir), "--from", "V7-sftp-upload", "--id", "V7-sftp-upload-v2",
+                          "--verdict", "pass", "--caption", "upload listed", "--covers", "g2a-upload")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("<b>Proves</b> <code>g2a-upload</code>", (self.ev / "html" / "V7-sftp-upload-v2.html").read_text())
+        old = next(i for i in self.log()["items"] if i["id"] == "V7-sftp-upload")
+        self.assertEqual((old["verdict"], old["covers"]), ("partial", []))        # the old one stays as it was
+        self.assertTrue((self.ev / "V7-sftp-upload-v2.cast").is_file())
+        out = self.evidence("checks", str(self.run_dir)).stdout
+        self.assertIn("| 👉 open — do it before the hand-over | — |", out)  # no screenshot of v2 yet
+        (self.ev / "V7-sftp-upload-v2.png").write_bytes(b"\x89PNG new")
+        self.evidence("attach", str(self.run_dir), "--id", "V7-sftp-upload-v2", "--file",
+                      str(self.ev / "V7-sftp-upload-v2.png"))
+        out = self.evidence("checks", str(self.run_dir)).stdout
+        self.assertRegex(out, r"\| `g2a-upload` \|[^\n]*✅ verified \| `V7-sftp-upload-v2` \|")
+        self.assertEqual(self.evidence("render", str(self.run_dir), "--from", "V7-sftp-upload", "--id",
+                                       "V7-sftp-upload-v2", "--verdict", "pass", "--caption", "c").returncode, 2)
 
     def test_capture_redacts_before_writing_and_keeps_exit_code(self):
         r = self.capture(f"echo 'Connected as {APP_ID}@sftp-pw.cft.stack.gov.sg'\n"

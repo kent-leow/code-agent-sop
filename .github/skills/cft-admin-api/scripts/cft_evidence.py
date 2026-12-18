@@ -14,13 +14,18 @@ Subcommands (exit 0 ok · 1 usage/IO error · 2 refused; a capture exits with th
         --secret-file value is still in the whole transcript.
   import <run> --row N --id ID --title T --from FILE [--secret-file F]... [--mask REGEX]...
         Same for output captured earlier (no timing: screenshot only, no recording).
-  render <run> --id ID --verdict pass|fail|partial --caption TEXT [--highlight REGEX]
+  render <run> --id ID --verdict pass|fail|partial --caption TEXT [--highlight REGEX] [--covers K,..] [--from OLD]
         html/<id>.html (still) and, for a capture, html/<id>-replay.html (replays the captured output at its own
         timing, pauses over 0.8 s shortened). Redacted spans show as blurred chips that hold no data.
         Screenshot / record them with evidence.sh: `ev_shot <id>`, `ev_record <id>`.
+        --covers: the Step 8 checks it proves (`checks`; verdict pass or fail, never partial). --from OLD: the
+        capture OLD shown again under the new --id (e.g. a new verdict / covers), OLD stays as it is.
   blur <run> --row N --id ID --title T --caption TEXT --src FILE --verdict V (--box X,Y,W,H[,T0-T1]... | --none WHY)
+        [--covers K,..]
         A person's portal screenshot / screen recording: strong box blur over each box (source pixels; T0-T1 =
         seconds, video only) with ffmpeg -> <id>.png | <id>.mp4; the source is moved to raw/.
+  checks <run>                          the Step 8 checks (what fully verified means): ✅ verified / 👉 open before
+                                        the hand-over / ⏳ after it (agency), with how to close each open one
   attach <run> --id ID --file FILE      registers a file made from the entry (ev_shot / ev_record call it)
   list <run>                            the evidence log as a table
   jira <run> --issue KEY --out FILE     qa-evidence-comment manifest (one section per plan row, phase CHECK) for
@@ -157,10 +162,81 @@ def find(log: dict, eid: str) -> dict:
     die(f"no evidence '{eid}' (see `list`)")
 
 
+def onboard():
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import cft_onboard as ob  # noqa: E402  (lazy: cft_onboard imports this module for the report)
+    return ob
+
+
+# ---------------------------------------------------------------- Step 8 checks (what "fully verified" means)
+
+STATE = {"verified": "✅ verified", "failed": "❌ failed", "open": "👉 open — do it before the hand-over",
+         "after": "⏳ after the hand-over (agency)"}
+
+
+def parse_covers(run: Path, s: str | None) -> list:
+    if not s:
+        return []
+    keys = [k.strip() for k in s.split(",") if k.strip()]
+    known = [c["key"] for c in onboard().run_checks(run)]
+    bad = [k for k in keys if k not in known]
+    if bad:
+        die(f"--covers {', '.join(bad)}: this run's checks are {', '.join(known) or 'none (no Step 8)'} (`checks`)")
+    return keys
+
+
+def check_status(run: Path, log: dict | None = None) -> list:
+    """Each Step 8 check (cft_onboard.test_checks) with the evidence that covers it. verified = an item with verdict
+    pass and a kept .png / .mp4 covers it; failed = only failed items cover it; open = nothing yet and it can be done
+    before the hand-over; after = nothing yet and it needs the agency's account details from the hand-over."""
+    log = log if log is not None else load_log(run / "evidence")
+    out = []
+    for c in onboard().run_checks(run):
+        cov = [it for it in log["items"] if c["key"] in it.get("covers", [])
+               and any(f.endswith((".png", ".mp4")) for f in it["files"])]
+        ok = [it["id"] for it in cov if it.get("verdict") == "pass"]
+        state = ("verified" if ok else "failed" if cov else "open" if c["before_handover"] else "after")
+        out.append({**c, "state": state, "by": ok or [it["id"] for it in cov]})
+    return out
+
+
+def uncovered(log: dict) -> list:
+    """Step 8 evidence that names no check (logged before --covers): it proves nothing for `checks` yet."""
+    return [it for it in log["items"] if str(it.get("step", "")).startswith("Step 8") and not it.get("covers")]
+
+
+def checks_table(status: list, loose: list = ()) -> list[str]:
+    if not status:
+        return ["- no Step 8 checks (no direction enabled)"]
+    out = ["| Check | What | Who | Status | Evidence |", "|---|---|---|---|---|"]
+    out += [f"| `{c['key']}` | {c['what']} | {c['who']} | {STATE[c['state']]} | "
+            f"{', '.join(f'`{i}`' for i in c['by']) or '—'} |" for c in status]
+    todo = [c for c in status if c["state"] in ("open", "failed")]
+    if todo:
+        out += ["", "**To verify it fully before the hand-over**", ""]
+        out += [f"{i}. `{c['key']}` ({c['who']}): {c['how']}" for i, c in enumerate(todo, 1)]
+    for it in loose:
+        how = (f"`render <run> --from {it['id']} --id {it['id']}-v2 --covers <checks it proves> --verdict pass "
+               "--caption …` → `ev_shot`" if it.get("kind") == "terminal" else
+               f"`blur … --id {it['id']}-v2 --covers <checks it proves>` from `evidence/raw/`")
+        out.append(f"- `{it['id']}` ({it.get('verdict') or 'no verdict'}) names no check yet: if it proves one, "
+                   f"show it again with what it proves: {how}")
+    later = [c for c in status if c["state"] == "after"]
+    if later:
+        out += ["", "**After the hand-over** (the hand-over comment asks the agency for these)", ""]
+        out += [f"- `{c['key']}`: {c['what']}" for c in later]
+    return out
+
+
+def cmd_checks(a):
+    run = Path(a.run)
+    log = load_log(ev_dir(run))
+    print("\n".join(checks_table(check_status(run, log), uncovered(log))))
+
+
 def plan_row(run: Path, row: int) -> str:
     """The row's title exactly as the progress view shows it (cft_onboard.row_title)."""
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import cft_onboard as ob  # noqa: E402
+    ob = onboard()
     plan = json.loads((run / "run-plan.json").read_text())
     ids_p = run / "ids.json"
     rows = ob.progress_rows(plan, json.loads(ids_p.read_text()) if ids_p.is_file() else {}, ob.load_marks(run))
@@ -340,12 +416,12 @@ STYLE = """body{margin:0;background:#fff;font-family:-apple-system,Helvetica,Ari
 #e{margin:10px 18px 0;font-size:12px;color:#666}"""
 
 
-def page(it: dict, verdict: str, caption: str, body: str, foot: str, script: str = "") -> str:
+def page(it: dict, verdict: str, caption: str, body: str, foot: str, script: str = "", proves: str = "") -> str:
     colour, word = VERDICTS[verdict]
     meta = (f"<b>Plan row #{it['row']}</b> · {html.escape(it['step'])}<br>"
             + (f"<b>When</b> {html.escape(it.get('start', ''))} → {html.escape(it.get('end', ''))} UTC · " if it.get("start") else "")
             + (f"<b>Exit</b> {it['exit']} · " if "exit" in it else "")
-            + f"<b>Command</b> <code>{html.escape(it.get('command', ''))}</code>")
+            + f"<b>Command</b> <code>{html.escape(it.get('command', ''))}</code>" + proves)
     return (f"<html><head><meta charset='utf-8'><title>{html.escape(it['id'])}</title><style>{STYLE}</style></head><body>"
             f"<div id='f'><div id='b' style='background:{colour}'>{word} · {html.escape(it['title'])}</div>"
             f"<div id='m'>{meta}</div><div id='c'>{html.escape(caption)}</div><div id='t'>{body}</div>"
@@ -362,13 +438,45 @@ def foot_text(it: dict, hl, n_hl: int, replay: bool) -> str:
     return " · ".join(parts)
 
 
+def covers_for(run: Path, a) -> list:
+    """--covers of render / blur: the Step 8 checks the evidence proves; only with verdict pass (it proves them) or
+    fail (they failed). What an item does not prove belongs to another check, not to a `partial` verdict."""
+    keys = parse_covers(run, a.covers)
+    if keys and a.verdict == "partial":
+        die("--covers needs --verdict pass (it proves those checks) or fail: list only the checks it proves; "
+            "what it does not prove stays open on its own check (`checks`)", 2)
+    return keys
+
+
+def proves_html(run: Path, keys: list) -> str:
+    what = {c["key"]: c["what"] for c in onboard().run_checks(run)} if keys else {}
+    return "".join(f"<br><b>Proves</b> <code>{html.escape(k)}</code> {html.escape(what.get(k, ''))}" for k in keys)
+
+
 def cmd_render(a):
     run = Path(a.run)
     d = ev_dir(run)
     log = load_log(d)
-    it = find(log, a.id)
+    covers = covers_for(run, a)
+    if a.src_id:   # the same capture shown again under a new id (a new verdict / covers): evidence is never overwritten
+        if not ID_RE.match(a.id) or any(x["id"] == a.id for x in log["items"]):
+            die(f"--id '{a.id}': a new id is needed with --from (letters, digits, . _ -; not in `list`)", 2)
+        old = find(log, a.src_id)
+        if old["kind"] != "terminal":
+            die(f"{a.src_id} is a {old['kind']} — `render --from` is for capture / import")
+        it = {k: v for k, v in old.items() if k not in ("files", "verdict", "caption", "highlight", "covers")}
+        it.update({"id": a.id, "files": [], "rendered_from": a.src_id})
+        for ext in (".cast", ".txt"):
+            if (d / f"{a.src_id}{ext}").is_file():
+                shutil.copy2(d / f"{a.src_id}{ext}", d / f"{a.id}{ext}")
+                add_file(it, f"{a.id}{ext}")
+        log["items"].append(it)
+    else:
+        it = find(log, a.id)
     if it["kind"] != "terminal":
         die(f"{a.id} is a {it['kind']} — `render` is for capture / import")
+    it["covers"] = covers
+    proves = proves_html(run, covers)
     hl = re.compile(a.highlight) if a.highlight else None
     cast = d / f"{a.id}.cast"
     if not cast.is_file():
@@ -379,7 +487,7 @@ def cmd_render(a):
     n_hl = sum(1 for ln in lines if hl and hl.search(MARK_RE.sub("", ln)))
     still = d / "html" / f"{a.id}.html"
     still.write_text(page(it, a.verdict, a.caption, "".join(line_html(ln, hl) for ln in lines),
-                          foot_text(it, hl, n_hl, False)))
+                          foot_text(it, hl, n_hl, False), proves=proves))
     it.update({"verdict": a.verdict, "caption": a.caption, "highlight": a.highlight or ""})
     out = [still]
     if it.get("timed") and len(events) > 1:
@@ -394,7 +502,7 @@ def cmd_render(a):
               f"' · <b>end of capture</b>')}},{int(HOLD * 1000)});return}}const f=F[i++];setTimeout(()=>{{t.innerHTML=f[1];n()}},f[0])}})()}}"
               "</script>")
         rp = d / "html" / f"{a.id}-replay.html"
-        rp.write_text(page(it, a.verdict, a.caption, "&nbsp;", foot_text(it, hl, n_hl, True), js))
+        rp.write_text(page(it, a.verdict, a.caption, "&nbsp;", foot_text(it, hl, n_hl, True), js, proves))
         out.append(rp)
     save_log(d, log)
     for p in out:
@@ -443,8 +551,10 @@ def cmd_blur(a):
         die("give each region to blur (--box X,Y,W,H) or say why nothing is critical (--none WHY)")
     video = ext in (".mp4", ".mov", ".webm")
     d = ev_dir(run)
+    covers = covers_for(run, a)
     log = load_log(d)
     it = new_item(d, log, a, "recording" if video else "screenshot")
+    it["covers"] = covers
     raw = d / "raw"
     raw.mkdir(exist_ok=True)
     kept = raw / f"{a.id}{ext}"
@@ -606,10 +716,13 @@ def main(argv=None):
     p.add_argument("--verdict", required=True, choices=sorted(VERDICTS))
     p.add_argument("--caption", required=True)
     p.add_argument("--highlight")
+    p.add_argument("--covers", help="Step 8 checks it proves, comma-separated (`checks`)")
+    p.add_argument("--from", dest="src_id", help="render this capture again under the new --id")
     p.set_defaults(fn=cmd_render)
 
     p = sub.add_parser("blur", help="blur regions of a person's screenshot / recording")
     entry(p, verdict=True)
+    p.add_argument("--covers", help="Step 8 checks it proves, comma-separated (`checks`)")
     p.add_argument("--src", required=True)
     p.add_argument("--box", action="append", default=[])
     p.add_argument("--none", help="why nothing on it is critical")
@@ -624,6 +737,10 @@ def main(argv=None):
     p = sub.add_parser("list")
     p.add_argument("run")
     p.set_defaults(fn=cmd_list)
+
+    p = sub.add_parser("checks", help="the Step 8 checks: verified / open / after the hand-over, and how to close each")
+    p.add_argument("run")
+    p.set_defaults(fn=cmd_checks)
 
     p = sub.add_parser("jira", help="qa-evidence-comment manifest")
     p.add_argument("run")
