@@ -16,6 +16,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import zipfile
 import zlib
 from pathlib import Path
 from unittest import mock
@@ -1407,11 +1408,164 @@ class ApplyJobSettings(Reconcile):
                      "skills/gitlab-branch-stage-push-mr", "cft_onboard.py mr", "never plain text"):
             self.assertIn(text, steps)
 
+    def test_deploy_check_flags_an_unmerged_branch_image(self):
+        repo, origin = self.dir / "mono", self.dir / "origin.git"
+        g = lambda *a, cwd=repo: subprocess.run(["git", "-C", str(cwd), "-c", "user.email=t@t", "-c", "user.name=t", *a],
+                                                capture_output=True, text=True, check=True).stdout.strip()
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "master", str(origin)], check=True)
+        f = repo / "jobs/gradle/springboot" / SEND_YML
+        f.parent.mkdir(parents=True)
+        f.write_text(NEA_SEND)
+        g("init", "-q", "-b", "master")
+        g("add", "-A")
+        g("commit", "-qm", "base")
+        g("remote", "add", "origin", str(origin))
+        g("switch", "-qc", "chore/MOLBLT-9/hsa-prism2-cft")
+        f.write_text(NEA_SEND + "# prism2\n")
+        g("commit", "-qam", "[MOLBLT-9] HSA PRISM2 folder")
+        branch_sha = g("rev-parse", "HEAD")
+        g("push", "-q", "origin", "master", "chore/MOLBLT-9/hsa-prism2-cft")
+        g("fetch", "-q", "origin")
+        g("switch", "-q", "master")
+        check = lambda image: self.onboard("deploy-check", "--repo", str(repo), "--image", image)
+        r = check(f"ecr/sftp-send-to-agency-job:ws3-chore-x-1-{g('rev-parse', 'HEAD')[:8]}")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("is on origin/master", r.stdout)
+        r = check(f"ecr/sftp-send-to-agency-job:chore-MOLBLT-9-hsa-prism2-cft-122059-{branch_sha[:8]}")
+        self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+        self.assertIn("[MOLBLT-9] HSA PRISM2 folder", r.stdout)
+        r = check("ecr/sftp-send-to-agency-job:chore-MOLBLT-9-hsa-prism2-cft-122060-80ec53d7")   # merged-result, gone
+        self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+        self.assertIn("merged-result build of branch `chore/MOLBLT-9/hsa-prism2-cft`", r.stdout)
+        r = check("ecr/sftp-send-to-agency-job:nobody-1-deadbeef")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("no branch on origin matches", r.stderr)
+        self.assertEqual(check("ecr/x:latest").returncode, 2)
+
     def test_apply_job_refuses_inline_folders(self):
         m = load("cft_onboard", ONBOARD)
         text = "integration:\n  cft:\n    agency:\n      NEA:\n        upload-folders: {}\n"
         with self.assertRaises(ValueError):
             m.apply_job(text, "send", "NEA", "gobiz-to-nea-https-stg", True, m.job_vars("NEA"))
+
+
+HANDOVER = SCRIPTS / "cft_handover.py"
+HTTPS_APP_ID = "01MA10NAS1R2598YW0KQC4Z930"
+
+
+@unittest.skipUnless(all(shutil.which(t) for t in ("zip", "expect", "openssl")), "needs zip, expect and openssl")
+class Handover(Base):
+    """Step 10: cft_handover.py builds the password-protected zip from secrets.enc.json and attaches it to Jira."""
+    nea_existing, reconcile, switch = Reconcile.nea_existing, Reconcile.reconcile, Reconcile.switch
+
+    def setUp(self):
+        super().setUp()
+        self.ssh = self.write(ED_OTHER + " new-pair\n", "gobiz.pub")
+        self.switch("agency_app=parallel", "agency_key=same")
+        self.assertEqual(self.onboard("record", str(self.run_dir), "--name", "nea-https", "--id", HTTPS_APP_ID)
+                         .returncode, 0)
+        self.keys = self.dir / "keys"
+        self.keys.mkdir()
+        key = self.keys / "key.pem"
+        subprocess.run(["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", str(key)],
+                       capture_output=True, check=True)
+        ct = subprocess.run(["openssl", "pkeyutl", "-encrypt", "-inkey", str(key), "-pkeyopt", "rsa_padding_mode:oaep"],
+                            input=SECRET.encode(), capture_output=True, check=True).stdout
+        (self.run_dir / "secrets.enc.json").write_text(json.dumps({"app:nea-https": {
+            "key": str(key), "scheme": "RSA-OAEP", "fields": {"clientSecret": base64.b64encode(ct).decode()}}}))
+        self.zip = self.run_dir / "handover" / "nea-https.staging.zip"
+
+    def handover(self, *args, **env):
+        return subprocess.run([sys.executable, "-B", str(HANDOVER), *args], capture_output=True, text=True,
+                              env=clean_env(**env), timeout=60)
+
+    def built(self):
+        r = self.handover("build", str(self.run_dir))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r, (self.keys / "zip-password.nea-https.staging.txt").read_text().strip()
+
+    def test_build_zips_the_secret_and_never_prints_it(self):
+        r, pw = self.built()
+        self.assertNotIn(SECRET, r.stdout + r.stderr)
+        self.assertNotIn(pw, r.stdout + r.stderr)
+        self.assertRegex(pw, r"^[A-Za-z0-9]{10}$")
+        self.assertEqual(oct(self.zip.stat().st_mode & 0o777), "0o600")
+        self.assertEqual(oct((self.keys / "zip-password.nea-https.staging.txt").stat().st_mode & 0o777), "0o600")
+        self.assertEqual(sorted(p.name for p in self.zip.parent.iterdir()), ["handover.json", "nea-https.staging.zip"])
+        h = (self.zip.parent / "handover.json").read_text()
+        self.assertNotIn(SECRET, h)
+        self.assertNotIn(pw, h)
+        self.assertTrue(json.loads(h)["checks"]["wrong_password_refused"])
+        with zipfile.ZipFile(self.zip) as z:
+            self.assertEqual(z.namelist(), ["nea-https-credentials-details.staging.txt"])
+            body = z.read(z.namelist()[0], pwd=pw.encode()).decode()
+        self.assertIn(f"Client Id: {HTTPS_APP_ID}\n", body)
+        self.assertIn(f"Client Secret: {SECRET}\n", body)
+        self.assertIn("Hostname: https://api.in.cft.stack.gov.sg\n", body)
+        self.assertIn("Download Folder (workflowID): gobiz-to-nea-https-stg\n", body)
+        again = self.handover("build", str(self.run_dir))
+        self.assertEqual(again.returncode, 2)
+        self.assertIn("--force", again.stderr)
+
+    def test_secret_made_by_a_person_is_refused(self):
+        (self.run_dir / "secrets.enc.json").unlink()
+        r = self.handover("build", str(self.run_dir))
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("a person created it", r.stderr)
+        self.assertFalse(self.zip.exists())
+
+    def test_attach_once_verifies_and_refuses_a_changed_zip(self):
+        _r, pw = self.built()
+        state = {"att": [], "posts": 0}
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def reply(self, obj):
+                body = json.dumps(obj).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                self.reply({"fields": {"attachment": state["att"]}})
+
+            def do_POST(self):
+                data = self.rfile.read(int(self.headers["Content-Length"]))
+                assert self.headers["X-Atlassian-Token"] == "no-check"
+                name = re.search(rb'filename="([^"]+)"', data).group(1).decode()
+                content = data.split(b"\r\n\r\n", 1)[1].rsplit(b"\r\n--", 1)[0]
+                state["posts"] += 1
+                state["att"].append({"id": "10001", "filename": name, "size": len(content)})
+                self.reply([state["att"][-1]])
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        jira = {"JIRA_BASE_URL": f"http://127.0.0.1:{srv.server_port}", "JIRA_EMAIL": EMAIL, "JIRA_TOKEN": SECRET}
+        r = self.handover("attach", str(self.run_dir), "--issue", "MOLBLT-1", **jira)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("attached on MOLBLT-1 (attachment 10001", r.stdout)
+        self.assertEqual(state["att"][0]["size"], self.zip.stat().st_size)
+        r2 = self.handover("attach", str(self.run_dir), "--issue", "MOLBLT-1", **jira)
+        self.assertIn("already attached", r2.stdout)
+        self.assertEqual(state["posts"], 1)
+        self.assertEqual(json.loads((self.zip.parent / "handover.json").read_text())["attached"]["id"], "10001")
+        self.assertEqual(self.handover("build", str(self.run_dir), "--force").returncode, 2)   # attached: keep it
+        self.assertEqual(self.handover("password", str(self.run_dir)).stdout.strip(), pw)
+        self.zip.write_bytes(self.zip.read_bytes() + b"x")
+        r3 = self.handover("attach", str(self.run_dir), "--issue", "MOLBLT-1", **jira)
+        self.assertEqual(r3.returncode, 2)
+        self.assertIn("changed since `build`", r3.stderr)
+        self.assertEqual(self.handover("attach", str(self.run_dir), "--issue", "nope").returncode, 2)
+
+    def test_step10_form_offers_the_agent_with_permission(self):
+        md = (self.run_dir / "run-plan.md").read_text()
+        self.assertIn("cft_handover.py build", md)
+        self.assertIn("explicit permission", md)
 
 
 class KeyHelpers(unittest.TestCase):

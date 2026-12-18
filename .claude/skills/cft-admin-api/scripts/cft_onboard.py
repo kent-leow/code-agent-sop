@@ -37,6 +37,9 @@ Subcommands (problems -> one `field: reason` line each on stderr; exit 0 ok · 1
         commit-message.txt + mr-description.md. Exit 3: Terragrunt values missing (not ready to commit).
   mr <DIR> --url MR_URL [--branch B] [--commit SHA]
         Records the job settings merge request on the Step 9 row (🔀 merge request open until `done`).
+  deploy-check --repo MONOREPO --image IMAGE [--job send|receive] [--base origin/master]
+        Before a deploy: is the image now running in the env (tag ends with its commit) on the base branch? Exit 4:
+        it holds someone's unmerged changes to the job, which the deploy would remove (listed).
   report <DIR> --out FILE [--config OUT]
         Run report: request summary, call results and IDs, steps left for a person, the evidence log
         (DIR/evidence/evidence.json, cft_evidence.py), where secrets are, next actions.
@@ -726,32 +729,49 @@ def config_form(req) -> dict:
         "transfer in OpenSearch as evidence"])
 
 
-def handover_form(req, n) -> dict:
+SECRET = "«secret»"      # handover_spec: the decrypted one-time secret goes here (cft_handover.py build)
+
+
+def handover_spec(req, n) -> dict:
+    """Guide Step 10: the credentials file, the zip, the files in it and the fields for the file (values may hold
+    «id:…» refs and the SECRET marker), plus which one-time secret of secrets.enc.json fills it."""
     env, slug, app = req["env"], n["agency_app"], n["agency_app"]
     a2g = req["directions"]["agency_to_gobiz"]
-    key_file = f"{req['agency']['code'].lower()}-to-gobiz-encryption-public-key.{env}.pgp.asc"
+    key_file = f"{req['agency']['code'].lower()}-to-gobiz-encryption-public-key.{env}.pgp.asc" if a2g["encrypted"] else None
     if req["protocol"] == "HTTPS":
         cred = f"{slug}-credentials-details.{env}.txt" if slug.endswith("-https") else f"{slug}-https-credentials-details.{env}.txt"
         zipf = cred.replace("-credentials-details", "").replace(".txt", ".zip")
-        fields = [("Client Id", f"`«id:app:{app}»`"),
-                  ("Client Secret", "decrypt from `secrets.enc.json` into a variable (run-report.md → Secrets, "
-                                    "`AGENCY_CLIENTSECRET`) and write it into the file only — never into chat"),
-                  ("Hostname", HTTPS_HOST[req["zone"]]),
-                  ("Upload Folder (workflowID)", f"`{n['agency_to_gobiz']}`" if a2g["enabled"] else "— (no agency to GoBiz)"),
-                  ("Download Folder (workflowID)", f"`{n['gobiz_to_agency']}`"
-                   if req["directions"]["gobiz_to_agency"]["enabled"] else "— (no GoBiz to agency)")]
-        files = [cred]
+        fields = [("Client Id", f"«id:app:{app}»"), ("Client Secret", SECRET), ("Hostname", HTTPS_HOST[req["zone"]]),
+                  ("Upload Folder (workflowID)", n["agency_to_gobiz"] if a2g["enabled"] else "- (no agency to GoBiz)"),
+                  ("Download Folder (workflowID)", n["gobiz_to_agency"]
+                   if req["directions"]["gobiz_to_agency"]["enabled"] else "- (no GoBiz to agency)")]
+        secret = (f"app:{app}", "clientSecret")
     else:
-        cred = f"{slug}-ssh-account-details.{env}.txt"
-        zipf = f"{slug}-sftp.{env}.zip"
+        cred, zipf = f"{slug}-ssh-account-details.{env}.txt", f"{slug}-sftp.{env}.zip"
+        fields = [("SFTP username", f"«id:app:{app}»"), ("SFTP password", SECRET)]
+        secret = (f"app:{app}", "sftpClientPassword")
+    return {"cred": cred, "zip": zipf, "files": [cred] + ([key_file] if key_file else []), "key_file": key_file,
+            "fields": fields, "secret": secret}
+
+
+def handover_form(req, n) -> dict:
+    env, app = req["env"], n["agency_app"]
+    spec = handover_spec(req, n)
+    cred, zipf, key_file = spec["cred"], spec["zip"], spec["key_file"]
+    if req["protocol"] == "HTTPS":
+        fields = [(k, "decrypt from `secrets.enc.json` into a variable (run-report.md → Secrets, `AGENCY_CLIENTSECRET`) "
+                      "and write it into the file only — never into chat" if v == SECRET
+                   else f"`{v}`" if k == "Client Id" or (k.endswith("(workflowID)") and not v.startswith("-"))
+                   else v.replace("- (", "— (")) for k, v in spec["fields"]]
+    else:
         fields = [("SFTP username and password", f"of `{app}`, noted when it was created (one-time password)")]
-        files = [cred]
-    if a2g["encrypted"]:
-        files.append(key_file)
-    steps = [f"Write `{cred}` with the fields above"]
-    if a2g["encrypted"]:
+    offer = (f"🤖 I can do this for you: build the zip and attach it to the Jira card (`cft_handover.py build` + "
+             f"`attach`). It decrypts the one-time {spec['secret'][1]} of `{app}`, so I need your explicit permission "
+             f"first; the password goes to your clipboard and a 0600 file, and into the chat only if you ask")
+    steps = [offer, f"Write `{cred}` with the fields above"]
+    if key_file:
         steps.append(f"{portal_at(env, 'Keys')} → `{n['key_agency_to_gobiz_decrypt']}` → copy its public key into `{key_file}`")
-    steps += [f"Zip password: `{ZIP_PASSWORD_CMD}`", f"`zip -e {zipf} {' '.join(files)}`",
+    steps += [f"Zip password: `{ZIP_PASSWORD_CMD}`", f"`zip -e {zipf} {' '.join(spec['files'])}`",
               "Attach the zip to the Jira card; send the password over Slack, not in Jira",
               *(["Point the agency to the CFT curl guide to test the endpoint "
                  "(https://docs.developer.tech.gov.sg/docs/cft-user-guide/integrations/testing-with-curl)"]
@@ -2217,6 +2237,46 @@ def cmd_apply(a):
         print(f"OK: already committed on `{branch}`: push it and open the merge request")
 
 
+OTHER_CODE = 4           # deploy-check: the running image has code that is not on the base branch
+
+
+def cmd_deploy_check(a):
+    """Before a deploy of a job: is the image running in the env built from code on the base branch? Image tags end
+    with the commit (`…-<pipeline>-<sha8>`). A commit not on the base is someone's branch: the deploy replaces it."""
+    repo, tag = Path(a.repo), a.image.rsplit(":", 1)[-1]
+    m = re.search(r"-([0-9a-f]{8,40})$", tag)
+    if not m:
+        die(f"--image {a.image}: no commit at the end of the tag (expected …-<sha8>)", 2)
+    sha, path, via = m.group(1), f"{JOB_ROOT}/{JOBS[a.job]}", ""
+    if git(repo, "cat-file", "-e", f"{sha}^{{commit}}").returncode != 0:
+        # MR pipelines build merged-result commits that later vanish: find the branch the tag is named after
+        slug = re.sub(r"-\d+-[0-9a-f]{8,40}$", "", tag).lower()
+        heads = [ln.split("\t") for ln in git(repo, "ls-remote", "--heads", "origin").stdout.splitlines() if "\t" in ln]
+        hit = [(h, r[len("refs/heads/"):]) for h, r in heads
+               if re.sub(r"[^a-z0-9]+", "-", r[len("refs/heads/"):].lower()).strip("-") == slug]
+        if not hit:
+            die(f"commit {sha} of the running image is not in {repo} and no branch on origin matches `{slug}`: "
+                f"`git -C {repo} fetch origin`, then run deploy-check again (or check the image by hand)", 2)
+        head, branch = hit[0]
+        if git(repo, "cat-file", "-e", f"{head}^{{commit}}").returncode != 0:
+            die(f"the running image comes from branch `{branch}`: `git -C {repo} fetch origin {branch}`, then run "
+                "deploy-check again", 2)
+        sha, via = head, f" (image commit gone: a merged-result build of branch `{branch}`; compared its head)"
+    if git(repo, "merge-base", "--is-ancestor", sha, a.base).returncode == 0:
+        ahead = git(repo, "log", "--oneline", f"{sha}..{a.base}", "--", path).stdout.strip().splitlines()
+        print(f"OK: the running image ({sha}) is on {a.base}; the deploy adds {len(ahead)} commit(s) of {JOBS[a.job]}"
+              + "".join(f"\n  + {c}" for c in ahead))
+        return
+    branches = [b.strip() for b in git(repo, "branch", "-r", "--contains", sha).stdout.splitlines() if b.strip()]
+    lost = git(repo, "log", "--oneline", f"{a.base}..{sha}", "--", path).stdout.strip().splitlines()
+    stat = git(repo, "diff", "--stat", f"{a.base}...{sha}", "--", path).stdout.strip()
+    print(f"WARNING: the running image ({tag}) is built from {sha}{via}, which is not on {a.base}"
+          + (f" (branch {', '.join(branches)})" if branches else "") + f". Deploying {a.base} removes its "
+          f"{JOBS[a.job]} changes from the env:" + "".join(f"\n  - {c}" for c in lost)
+          + (f"\n{stat}" if stat else "\n  (no change to this job: other services only)"))
+    sys.exit(OTHER_CODE if lost else 0)
+
+
 def save_marks(run: Path, marks: dict):
     (run / PROGRESS).write_text(json.dumps({"schema": SCHEMA, "marks": marks}, indent=2) + "\n")
 
@@ -2453,6 +2513,13 @@ def main(argv=None):
     p.add_argument("--branch")
     p.add_argument("--commit")
     p.set_defaults(fn=cmd_mr)
+
+    p = sub.add_parser("deploy-check", help="before a deploy: is the image running in the env built from the base branch?")
+    p.add_argument("--repo", required=True, help="molb-monorepo checkout (fetched)")
+    p.add_argument("--image", required=True, help="image now in the env (aws-access: ecs describe-task-definition)")
+    p.add_argument("--job", choices=sorted(JOBS), default="send")
+    p.add_argument("--base", default="origin/master")
+    p.set_defaults(fn=cmd_deploy_check)
 
     p = sub.add_parser("report", help="run report (Markdown)")
     p.add_argument("run")
