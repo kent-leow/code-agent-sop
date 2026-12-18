@@ -264,7 +264,7 @@ Extended variant only. All network scripts are read-only unless stated.
 | `env-chope` | MR impact analysis + Chope board moves + draft Flyway cleanup |
 | `qa-evidence-testing` | Browser recordings, screenshots, log/DB proof, Jira evidence post |
 | `investigate-apex` | APEX log search + failure-path tracing |
-| `apex-onboarding` | APEX API Portal onboarding checklist per scenario |
+| `apex-onboarding` | APEX onboarding per card: card check → OP DB state (mandatory) → change type (new licence, new endpoints, update, already configured) with questions + side effects → plan mode (who does each step: agent or you) → step-by-step progress view → OP re-check and connectivity-test verdict from the call log (`apex_onboard.py`); Status Push + hand-back on request |
 | `cft-agency-onboarding` | CFT checklist derived from the live Confluence guide |
 | `cft-admin-api` | CFT Admin API through the call runner: form check, call plan, comparison with what is already in CFT (`reconcile`), guarded creates, encrypted one-time secrets, job settings, run report (POC: production refused) |
 | `fix-vulnerabilities` | GitLab vulnerability fetch + report |
@@ -447,6 +447,7 @@ python3 -m unittest discover -s tests -t .
 | `test_check_numbers.py` | deep-think number audit: weighted totals, weights sum to 100, effort sums with ranges, chart values match totals |
 | `test_confluence_render.py` | Confluence page converter: panels, lozenges, coloured cells, charts, task lists, Mermaid as image attachments (caption alt text, width, stale or missing render refused); refuses PlantUML, raw HTML, relative links |
 | `test_cft_admin_api.py` | CFT form check and call plan, call guards (no network when refused, production off), recorded IDs, in-runner secret encryption, job settings shape, run report, existing-setup reconcile (SFTP→HTTPS switch: replace or second channel, follow-up questions, key rotation, repo check), PGP key ID, no secret in any output |
+| `test_apex_onboarding.py` | APEX card parsing (format variants, scenario name over number, no header value or email stored), plan refused without OP state, reconcile change types + questions (interceptor reuse, path / base path change), op-rows JSON, record of the gateway path, verify verdicts (PASS, 401/403, 526, URL mismatch, not tested) with masked bodies, done guards |
 | `test_render_diagrams.py` | Diagram renderer with a stub `mmdc`: every block rendered, manifest sizes, unchanged skipped, failures reported, output accepted by the converter |
 
 Offline — no network or real credentials. Run after editing agents/skills and after broadcast-sync.
