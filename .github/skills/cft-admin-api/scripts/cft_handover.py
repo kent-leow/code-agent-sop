@@ -10,12 +10,17 @@
         The password: 10 letters and digits -> <key folder>/zip-password.<zip without .zip>.txt (0600)
         [+ the clipboard]. A zip already there is kept unless --force (refused once it is attached to Jira).
         --agency-key-file: the agency's PGP public key (portal KEY of agency-to-GoBiz files), when the form has it.
-  attach <run> --issue KEY
+  attach <run> --issue KEY [--update]
         Uploads the zip to the Jira issue (one POST; jira_publish retries only an HTTP 429) and checks it is listed,
-        then posts one comment that links the attachment, lists what is in it (file and field names, no values) and
-        says the password is sent separately (never on the card). Same name and size already attached -> not uploaded
-        again; same name, other size -> refused; the comment already there (its marker line) -> not posted again.
-        -> handover.json.
+        then the blurred screenshot(s) of the Step 8 test (<run>/evidence/, verdict pass or partial: the redacted
+        upload / download capture) the same way, then posts one comment that links the attachment, lists what is in
+        it (file and field names, no values), says the password is sent separately (never on the card) and shows each
+        test screenshot with its verdict and caption. Same name and size already attached -> not uploaded again; same
+        name, other size -> refused; the comment already there (its marker line) with the same text -> not posted
+        again; with other text (e.g. the test evidence came later) -> left as it is unless --update, which edits that
+        comment in place (its old text kept in handover/comment-<id>.<UTC>.bak.json). -> handover.json.
+  preview <run>
+        Prints the comment `attach` would post and the files it would attach (no network, no secret).
   password <run> [--clipboard]
         Prints the zip password (only when the developer asks for it in the chat), or copies it to the clipboard.
 
@@ -48,6 +53,8 @@ import cft_onboard as co  # noqa: E402
 PW_LEN = 10
 ALNUM = string.ascii_letters + string.digits
 ISSUE = re.compile(r"^[A-Z][A-Z0-9]+-\d+$")
+TEST_STEP = "Step 8"
+SHOWN = {"pass": "verified", "partial": "partly verified"}   # a failed or unrendered check is never in the hand-over
 CURL_GUIDE = "https://docs.developer.tech.gov.sg/docs/cft-user-guide/integrations/testing-with-curl"
 EXPECT = """log_user 0
 set timeout 30
@@ -221,8 +228,34 @@ def marker(zip_name: str) -> str:
     return f"cft hand-over {zip_name}"
 
 
-def comment_body(req, n, spec) -> str:
-    """Jira wiki markup: the attachment, what is in it (names only) and that the password comes separately."""
+def jira_module():
+    """qa-evidence-testing's jira_publish (REST calls, upload, wiki escaping); auth is set by `attach` only."""
+    sys.path.insert(0, str(HERE.parents[1] / "qa-evidence-testing" / "scripts"))
+    import jira_publish as jp
+    return jp
+
+
+def test_shots(run: Path):
+    """The Step 8 test screenshots to show with the hand-over: (shots, skipped). Only the blurred .png kept at the top
+    of <run>/evidence/ (never raw/, .cast, .txt, .html) of an item with verdict pass or partial."""
+    p = run / "evidence" / "evidence.json"
+    shots, skipped = [], []
+    for it in (co.load_json(p).get("items", []) if p.exists() else []):
+        if not str(it.get("step", "")).startswith(TEST_STEP):
+            continue
+        pngs = [f for f in it.get("files", []) if f.endswith(".png") and (run / "evidence" / f).is_file()]
+        if it.get("verdict") not in SHOWN or not pngs:
+            skipped.append(f"{it['id']} ({it.get('verdict') or 'no verdict'}{'' if pngs else ', no screenshot'})")
+            continue
+        shots += [{"id": it["id"], "file": f, "path": run / "evidence" / f, "verdict": it["verdict"],
+                   "caption": it.get("caption", "")} for f in pngs]
+    return shots, skipped
+
+
+def comment_body(req, n, spec, shots=()) -> str:
+    """Jira wiki markup: the attachment, what is in it (names only), that the password comes separately, and the
+    Step 8 test screenshots (already blurred) with their verdict and caption."""
+    esc = jira_module().esc
     code, env, proto = req["agency"]["code"].upper(), req["env"], req["protocol"]
     lines = [f"h4. CFT {env} hand-over: {code} ({n['agency_app']}, {proto})",
              f"[^{spec['zip']}] — password-protected zip with {code}'s CFT {env} account details for {{{{{n['agency_app']}}}}}:",
@@ -232,8 +265,18 @@ def comment_body(req, n, spec) -> str:
     lines.append("The *zip password will be sent separately* (Slack), never on this card.")
     if proto == "HTTPS":
         lines.append(f"Test the endpoint with the CFT curl guide: {CURL_GUIDE}")
+    if shots:
+        lines.append(f"h5. Connection test ({TEST_STEP}): GoBiz side")
+        for i, s in enumerate(shots, 1):
+            lines.append(f"{i}. *{SHOWN[s['verdict']].capitalize()}* — {{{{{s['id']}}}}}: {esc(s['caption'])}")
+            lines.append(f"!{s['file']}|width=720!")
+        lines.append("_Redacted terminal capture: secrets, keys and emails are blurred before the screenshot is made._")
     lines.append("{color:#97a0af}" + marker(spec["zip"]) + "{color}")
     return "\n".join(lines)
+
+
+def same_text(a: str, b: str) -> bool:
+    return a.replace("\r\n", "\n").strip() == b.replace("\r\n", "\n").strip()
 
 
 def find_comment(jp, key: str, mark: str):
@@ -267,43 +310,87 @@ def cmd_attach(a):
             h["password_file"] = str(pf)
     elif h.get("sha256") != sha256(zp):
         die(f"{zp} changed since `build` (sha256 differs): build it again", 2)
-    sys.path.insert(0, str(HERE.parents[1] / "qa-evidence-testing" / "scripts"))
-    import jira_publish as jp
+    jp = jira_module()
     jp.BASE = jp.env("JIRA_BASE_URL").rstrip("/")
     jp.AUTH = "Basic " + base64.b64encode(f"{jp.env('JIRA_EMAIL')}:{jp.env('JIRA_TOKEN')}".encode()).decode()
+    shots, skipped = test_shots(run)
+    for s in skipped:
+        print(f"NOTE: {TEST_STEP} evidence not shown in the hand-over: {s}", file=sys.stderr)
 
     def listed():
         res = jp.api("GET", f"/rest/api/2/issue/{a.issue}?fields=attachment") or {}
         return {x["filename"]: x for x in (res.get("fields") or {}).get("attachment") or []}
 
-    size, got = zp.stat().st_size, listed().get(spec["zip"])
-    if got and int(got.get("size", -1)) != size:
-        die(f"{a.issue} already has {spec['zip']} with another size ({got.get('size')} B, this one {size} B): "
-            "remove it on the card first or keep that one", 2)
-    if got:
-        state = "already attached (same name and size), not uploaded again"
-    else:
-        jp.upload_file(a.issue, spec["zip"], str(zp))
-        got = listed().get(spec["zip"])
-        if not got or int(got.get("size", -1)) != size:
-            die(f"upload sent, but {a.issue} does not list {spec['zip']} with {size} B: check the card before trying again")
-        state = "attached"
-    h["attached"] = {"issue": a.issue, "id": str(got.get("id")), "size": size, "at": co.now_utc(),
-                     "url": f"{jp.BASE}/browse/{a.issue}"}
+    files = [(spec["zip"], zp)] + [(s["file"], s["path"]) for s in shots]
+    have = listed()
+    clash = [f"{name} ({have[name].get('size')} B there, this one {p.stat().st_size} B)" for name, p in files
+             if name in have and int(have[name].get("size", -1)) != p.stat().st_size]
+    if clash:   # checked before any upload, so nothing is half done
+        die(f"{a.issue} already has {'; '.join(clash)}: remove it on the card first or keep that one", 2)
+    att = {}
+    for name, p in files:
+        size, got = p.stat().st_size, have.get(name)
+        if got:
+            state = "already attached (same name and size), not uploaded again"
+        else:
+            jp.upload_file(a.issue, name, str(p))
+            have = listed()
+            got = have.get(name)
+            if not got or int(got.get("size", -1)) != size:
+                die(f"upload sent, but {a.issue} does not list {name} with {size} B: check the card before trying again")
+            state = "attached"
+        att[name] = str(got.get("id"))
+        if name == spec["zip"]:
+            h["attached"] = {"issue": a.issue, "id": att[name], "size": size, "at": co.now_utc(),
+                             "url": f"{jp.BASE}/browse/{a.issue}"}
+        save_handover(run, h)
+        print(f"OK: {name} {state} on {a.issue} (attachment {att[name]}, {size} B)")
+    h["evidence"] = [{"evidence": s["id"], "file": s["file"], "attachment": att[s["file"]], "verdict": s["verdict"]}
+                     for s in shots]
     save_handover(run, h)
-    print(f"OK: {spec['zip']} {state} on {a.issue} (attachment {got.get('id')}, {size} B)")
+    body = comment_body(req, n, spec, shots)
     cm = find_comment(jp, a.issue, marker(spec["zip"]))
-    if cm:
-        cstate = "already there, not posted again"
-    else:
-        cm = jp.api("POST", f"/rest/api/2/issue/{a.issue}/comment", body={"body": comment_body(req, n, spec)}) or {}
+    current = True   # the comment on the card has this run's text (screenshots included)
+    if not cm:
+        cm = jp.api("POST", f"/rest/api/2/issue/{a.issue}/comment", body={"body": body}) or {}
         if not cm.get("id"):
             die(f"comment sent, but Jira returned no comment ID: check {a.issue} before trying again")
         cstate = "posted"
-    h["comment"] = {"issue": a.issue, "id": str(cm.get("id")), "at": h["comment"]["at"] if h.get("comment") else co.now_utc(),
-                    "url": f"{jp.BASE}/browse/{a.issue}?focusedCommentId={cm.get('id')}"}
+    elif same_text(cm.get("body") or "", body):
+        cstate = "already there, not posted again"
+    elif not a.update:
+        current = False
+        cstate = ("already there with other text, left as it is (`preview` shows the new text; --update edits it "
+                  "in place)")
+    else:
+        bak = run / "handover" / f"comment-{cm['id']}.{co.now_utc().replace(':', '')}.bak.json"
+        bak.write_text(json.dumps({"issue": a.issue, "id": str(cm["id"]), "body": cm.get("body")}, indent=2) + "\n")
+        new = jp.api("PUT", f"/rest/api/2/issue/{a.issue}/comment/{cm['id']}", body={"body": body}) or {}
+        if not same_text(new.get("body") or "", body):
+            die(f"comment update sent, but Jira returned other text: check comment {cm['id']} on {a.issue} "
+                f"(old text in {bak})")
+        cstate = f"updated in place (old text in handover/{bak.name})"
+        h.setdefault("comment", {})["updated_at"] = co.now_utc()
+    old = h.get("comment", {})
+    h["comment"] = {**old, "issue": a.issue, "id": str(cm.get("id")), "at": old.get("at") or co.now_utc(),
+                    "url": f"{jp.BASE}/browse/{a.issue}?focusedCommentId={cm.get('id')}",
+                    "evidence": [s["file"] for s in shots] if current else old.get("evidence", [])}
     save_handover(run, h)
-    print(f"OK: comment {cstate} on {a.issue} (comment {cm.get('id')}: links the zip, password sent separately)")
+    print(f"OK: comment {cstate} on {a.issue} (comment {cm.get('id')}: links the zip, "
+          f"{len(shots)} {TEST_STEP} test screenshot(s), password sent separately)")
+
+
+def cmd_preview(a):
+    run = Path(a.run)
+    req, n, spec, _items = spec_of(run)
+    shots, skipped = test_shots(run)
+    zp = run / "handover" / spec["zip"]
+    print(f"Attach: {spec['zip']} ({zp.stat().st_size if zp.is_file() else 'not built yet'} B)"
+          + "".join(f" · {s['file']} ({s['path'].stat().st_size} B, {s['verdict']})" for s in shots))
+    for s in skipped:
+        print(f"Not shown: {s}")
+    print("--- comment ---")
+    print(comment_body(req, n, spec, shots))
 
 
 def cmd_password(a):
@@ -331,11 +418,14 @@ def main():
     t = sub.add_parser("attach")
     t.add_argument("run")
     t.add_argument("--issue", required=True)
+    t.add_argument("--update", action="store_true", help="edit the hand-over comment in place when its text differs")
+    v = sub.add_parser("preview")
+    v.add_argument("run")
     w = sub.add_parser("password")
     w.add_argument("run")
     w.add_argument("--clipboard", action="store_true")
     a = p.parse_args()
-    {"build": cmd_build, "attach": cmd_attach, "password": cmd_password}[a.cmd](a)
+    {"build": cmd_build, "attach": cmd_attach, "preview": cmd_preview, "password": cmd_password}[a.cmd](a)
 
 
 if __name__ == "__main__":
