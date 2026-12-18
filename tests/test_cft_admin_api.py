@@ -1516,7 +1516,7 @@ class Handover(Base):
 
     def test_attach_once_verifies_and_refuses_a_changed_zip(self):
         _r, pw = self.built()
-        state = {"att": [], "posts": 0}
+        state = {"att": [], "posts": 0, "comments": []}
 
         class H(http.server.BaseHTTPRequestHandler):
             def log_message(self, *a):
@@ -1530,10 +1530,16 @@ class Handover(Base):
                 self.wfile.write(body)
 
             def do_GET(self):
-                self.reply({"fields": {"attachment": state["att"]}})
+                if "/comment" in self.path:
+                    self.reply({"comments": state["comments"], "total": len(state["comments"])})
+                else:
+                    self.reply({"fields": {"attachment": state["att"]}})
 
             def do_POST(self):
                 data = self.rfile.read(int(self.headers["Content-Length"]))
+                if self.path.endswith("/comment"):
+                    state["comments"].append({"id": str(20001 + len(state["comments"])), "body": json.loads(data)["body"]})
+                    return self.reply(state["comments"][-1])
                 assert self.headers["X-Atlassian-Token"] == "no-check"
                 name = re.search(rb'filename="([^"]+)"', data).group(1).decode()
                 content = data.split(b"\r\n\r\n", 1)[1].rsplit(b"\r\n--", 1)[0]
@@ -1553,6 +1559,17 @@ class Handover(Base):
         r2 = self.handover("attach", str(self.run_dir), "--issue", "MOLBLT-1", **jira)
         self.assertIn("already attached", r2.stdout)
         self.assertEqual(state["posts"], 1)
+        self.assertIn("comment posted on MOLBLT-1 (comment 20001", r.stdout)
+        self.assertIn("comment already there", r2.stdout)
+        self.assertEqual(len(state["comments"]), 1)
+        body = state["comments"][0]["body"]
+        self.assertIn("[^nea-https.staging.zip]", body)
+        self.assertIn("zip password will be sent separately", body)
+        self.assertIn("Client Id, Client Secret, Hostname", body)
+        self.assertIn("testing-with-curl", body)
+        self.assertNotIn(SECRET, body)
+        self.assertNotIn(pw, body)
+        self.assertNotIn(HTTPS_APP_ID, body)
         self.assertEqual(json.loads((self.zip.parent / "handover.json").read_text())["attached"]["id"], "10001")
         self.assertEqual(self.handover("build", str(self.run_dir), "--force").returncode, 2)   # attached: keep it
         self.assertEqual(self.handover("password", str(self.run_dir)).stdout.strip(), pw)

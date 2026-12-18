@@ -11,8 +11,11 @@
         [+ the clipboard]. A zip already there is kept unless --force (refused once it is attached to Jira).
         --agency-key-file: the agency's PGP public key (portal KEY of agency-to-GoBiz files), when the form has it.
   attach <run> --issue KEY
-        Uploads the zip to the Jira issue (one POST; jira_publish retries only an HTTP 429) and checks it is listed.
-        Same name and size already attached -> skipped; same name, other size -> refused. -> handover.json.
+        Uploads the zip to the Jira issue (one POST; jira_publish retries only an HTTP 429) and checks it is listed,
+        then posts one comment that links the attachment, lists what is in it (file and field names, no values) and
+        says the password is sent separately (never on the card). Same name and size already attached -> not uploaded
+        again; same name, other size -> refused; the comment already there (its marker line) -> not posted again.
+        -> handover.json.
   password <run> [--clipboard]
         Prints the zip password (only when the developer asks for it in the chat), or copies it to the clipboard.
 
@@ -45,6 +48,7 @@ import cft_onboard as co  # noqa: E402
 PW_LEN = 10
 ALNUM = string.ascii_letters + string.digits
 ISSUE = re.compile(r"^[A-Z][A-Z0-9]+-\d+$")
+CURL_GUIDE = "https://docs.developer.tech.gov.sg/docs/cft-user-guide/integrations/testing-with-curl"
 EXPECT = """log_user 0
 set timeout 30
 spawn zip -e -X [lindex $argv 0] {*}[lrange $argv 1 end]
@@ -213,11 +217,42 @@ def cmd_build(a):
     print(f"password: {pf} (0600){' + clipboard' if a.clipboard else ''} — send it over Slack, never in Jira")
 
 
+def marker(zip_name: str) -> str:
+    return f"cft hand-over {zip_name}"
+
+
+def comment_body(req, n, spec) -> str:
+    """Jira wiki markup: the attachment, what is in it (names only) and that the password comes separately."""
+    code, env, proto = req["agency"]["code"].upper(), req["env"], req["protocol"]
+    lines = [f"h4. CFT {env} hand-over: {code} ({n['agency_app']}, {proto})",
+             f"[^{spec['zip']}] — password-protected zip with {code}'s CFT {env} account details for {{{{{n['agency_app']}}}}}:",
+             f"* {spec['cred']}: {', '.join(k for k, _ in spec['fields'])}"]
+    if spec["key_file"]:
+        lines.append(f"* {spec['key_file']}: {code}'s PGP public key for agency-to-GoBiz files")
+    lines.append("The *zip password will be sent separately* (Slack), never on this card.")
+    if proto == "HTTPS":
+        lines.append(f"Test the endpoint with the CFT curl guide: {CURL_GUIDE}")
+    lines.append("{color:#97a0af}" + marker(spec["zip"]) + "{color}")
+    return "\n".join(lines)
+
+
+def find_comment(jp, key: str, mark: str):
+    start = 0
+    while True:
+        page = jp.api("GET", f"/rest/api/2/issue/{key}/comment?startAt={start}&maxResults=100") or {}
+        for cm in page.get("comments", []):
+            if mark in (cm.get("body") or ""):
+                return cm
+        start += len(page.get("comments", []))
+        if start >= page.get("total", 0) or not page.get("comments"):
+            return None
+
+
 def cmd_attach(a):
     run = Path(a.run)
     if not ISSUE.match(a.issue):
         die(f"--issue {a.issue!r} is not a Jira key", 2)
-    _req, _n, spec, _items = spec_of(run)
+    req, n, spec, _items = spec_of(run)
     zp = run / "handover" / spec["zip"]
     if not zp.is_file():
         die(f"{zp} is not there: run `build` first", 2)
@@ -257,6 +292,18 @@ def cmd_attach(a):
                      "url": f"{jp.BASE}/browse/{a.issue}"}
     save_handover(run, h)
     print(f"OK: {spec['zip']} {state} on {a.issue} (attachment {got.get('id')}, {size} B)")
+    cm = find_comment(jp, a.issue, marker(spec["zip"]))
+    if cm:
+        cstate = "already there, not posted again"
+    else:
+        cm = jp.api("POST", f"/rest/api/2/issue/{a.issue}/comment", body={"body": comment_body(req, n, spec)}) or {}
+        if not cm.get("id"):
+            die(f"comment sent, but Jira returned no comment ID: check {a.issue} before trying again")
+        cstate = "posted"
+    h["comment"] = {"issue": a.issue, "id": str(cm.get("id")), "at": h["comment"]["at"] if h.get("comment") else co.now_utc(),
+                    "url": f"{jp.BASE}/browse/{a.issue}?focusedCommentId={cm.get('id')}"}
+    save_handover(run, h)
+    print(f"OK: comment {cstate} on {a.issue} (comment {cm.get('id')}: links the zip, password sent separately)")
 
 
 def cmd_password(a):
