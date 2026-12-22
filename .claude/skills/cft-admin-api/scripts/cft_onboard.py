@@ -3,15 +3,15 @@
 
 Subcommands (problems -> one `field: reason` line each on stderr; exit 0 ok · 1 usage/IO error · 2 problems):
   check <csv> --env staging|prod --out DIR [--team T] [--env-label L] [--gobiz-ssh-pub FILE]
-              [--response-id ID] [--allow-test]
+              [--gobiz-pgp-pub FILE] [--response-id ID] [--allow-test]
         Reads ONE response of the "CFT onboarding" FormSG export, checks it and writes DIR/request.json.
         Nothing is written when any problem is found.
   plan  <DIR/request.json> --out DIR
-        Builds the CFT calls in the guide's order and names (GoBiz app, agency app, workflows) plus
+        Builds the CFT calls in the guide's order and names (GoBiz app, agency app, PGP keys, workflows) plus
         the steps left for a person, merged into one ordered list that says who does each
         (agent / person) -> DIR/run-plan.json + DIR/run-plan.md. Uses DIR/reconcile.json when there is one.
   record <DIR> --name NAME --id ID [--kind app|workflow|key|webhook]
-        Records an ID made by a person in the portal (keys, webhooks, an existing app) into DIR/ids.json,
+        Records an ID made by a person in the portal (webhooks; an app, key or workflow already there) into DIR/ids.json,
         then refreshes the progress in DIR/run-plan.md.
   status <DIR>
         Where the run is: every plan row with its status (done, now, ready, waiting for which rows, blocked) and
@@ -45,7 +45,8 @@ Subcommands (problems -> one `field: reason` line each on stderr; exit 0 ok · 1
         (DIR/evidence/evidence.json, cft_evidence.py), where secrets are, next actions.
 
 Never copied into any output: the webhook password and the contact email from the form.
-Source of the names and settings: Confluence "CFT: Guide for Devs" (Steps 1-10) and the CFT Admin API specs.
+Source of the names and settings: Confluence "CFT: Guide for Devs" (Steps 1-10) and the CFT Admin API spec 1.0.0
+(references/cft-admin-apis.yaml).
 """
 from __future__ import annotations
 
@@ -111,6 +112,10 @@ PGP_GUIDE = "https://developer.gobusiness.io/docs/guides/file-transfers/pgp-encr
 ZIP_PASSWORD_CMD = "openssl rand 1000 | LC_ALL=C tr -dc 'a-zA-Z0-9' | head -c10 | tee >(pbcopy)"   # Step 10
 AGENCY_SSH = ("ssh-rsa",)                  # guide Step 4.1
 GOBIZ_SSH = ("ssh-ed25519", "ssh-rsa")     # molb-util generate-gobiz-ssh-key makes ed25519
+# CFT Admin API spec 1.0.0 (references/cft-admin-apis.yaml)
+KEY_REMINDER = {"value": 1, "unit": "MONTH"}                   # guide Step 5: Rotation Reminder 1 Month(s)
+WEBHOOK_URL_MAX = 200
+WEBHOOK_PASSWORD_LEN = (8, 50)                                 # the HMAC-SHA256 key of x-cft-signature
 
 
 class Problems(Exception):
@@ -229,35 +234,126 @@ def _pgp_data(text: str) -> bytes:
     return base64.b64decode("".join(body), validate=True)
 
 
+def _packets(data: bytes):
+    """(tag, body) of each OpenPGP packet in turn (RFC 4880 4.2); the last body is None when its length runs past
+    the data or is one this parser does not follow (partial or indeterminate: never used by key packets)."""
+    off = 0
+    while off < len(data) and data[off] & 0x80:
+        b = data[off]
+        if b & 0x40:                                      # new format
+            tag, l1 = b & 0x3F, data[off + 1] if off + 1 < len(data) else 0
+            if l1 < 192:
+                size, hdr = l1, 2
+            elif l1 < 224:
+                size, hdr = ((l1 - 192) << 8) + (data[off + 2] if off + 2 < len(data) else 0) + 192, 3
+            elif l1 == 255:
+                size, hdr = int.from_bytes(data[off + 2:off + 6], "big"), 6
+            else:
+                yield tag, None
+                return
+        else:                                             # old format
+            tag, n = (b >> 2) & 0x0F, {0: 1, 1: 2, 2: 4}.get(b & 3)
+            if n is None:
+                yield tag, None
+                return
+            size, hdr = int.from_bytes(data[off + 1:off + 1 + n], "big"), 1 + n
+        if off + hdr + size > len(data):
+            yield tag, None
+            return
+        yield tag, data[off + hdr:off + hdr + size]
+        off += hdr + size
+
+
 def _first_packet(data: bytes):
     """(tag, body) of the first OpenPGP packet; body is None when the length runs past the data."""
-    if not data or not data[0] & 0x80:
-        return None, None
-    if data[0] & 0x40:                                    # new format (RFC 4880 4.2.2)
-        tag, l1 = data[0] & 0x3F, data[1] if len(data) > 1 else 0
+    return next(_packets(data), (None, None))
+
+
+def _subpackets(area: bytes):
+    """(type, data) of each signature subpacket (RFC 4880 5.2.3.1); the critical bit is dropped."""
+    off = 0
+    while off < len(area):
+        l1 = area[off]
         if l1 < 192:
-            size, off = l1, 2
-        elif l1 < 224:
-            size, off = ((l1 - 192) << 8) + (data[2] if len(data) > 2 else 0) + 192, 3
+            size, hdr = l1, 1
+        elif l1 < 255:
+            size, hdr = ((l1 - 192) << 8) + (area[off + 1] if off + 1 < len(area) else 0) + 192, 2
         else:
-            size, off = int.from_bytes(data[2:6], "big"), 6
-    else:                                                 # old format
-        tag, n = (data[0] >> 2) & 0x0F, {0: 1, 1: 2, 2: 4}.get(data[0] & 3)
-        if n is None:
-            return tag, None
-        size, off = int.from_bytes(data[1:1 + n], "big"), 1 + n
-    return tag, data[off:off + size] if off + size <= len(data) else None
+            size, hdr = int.from_bytes(area[off + 1:off + 5], "big"), 5
+        if size < 1 or off + hdr + size > len(area):
+            return
+        yield area[off + hdr] & 0x7F, area[off + hdr + 1:off + hdr + size]
+        off += hdr + size
+
+
+SELF_SIGS = (0x10, 0x11, 0x12, 0x13, 0x1F)                 # user ID certifications + direct-key signature
+
+
+def pgp_key_info(armored: str) -> dict:
+    """{key_id, created, expires} of a v4 public key ({} when unreadable). Dates are YYYY-MM-DD (UTC); expires is
+    None for a key without expiry. The expiry is the key expiration time (subpacket 9) of the newest
+    self-signature before the first subkey, counted from the key's creation (RFC 4880 5.2.3.6)."""
+    try:
+        packets = list(_packets(_pgp_data(armored)))
+    except Exception:
+        return {}
+    if not packets or packets[0][0] != 6 or not packets[0][1] or packets[0][1][0] != 4:
+        return {}
+    body = packets[0][1]
+    fpr = hashlib.sha1(b"\x99" + len(body).to_bytes(2, "big") + body).digest()
+    created = int.from_bytes(body[1:5], "big")
+    newest = None                                         # (signature time, expiry seconds; 0 = none)
+    for tag, sig in packets[1:]:
+        if tag == 14:                                     # subkey: its binding does not set the primary's expiry
+            break
+        if tag != 2 or not sig or len(sig) < 6 or sig[0] != 4 or sig[1] not in SELF_SIGS:
+            continue
+        hl = int.from_bytes(sig[4:6], "big")
+        ul = int.from_bytes(sig[6 + hl:8 + hl], "big")
+        sub = dict(reversed(list(_subpackets(sig[6:6 + hl]))))
+        for t, d in _subpackets(sig[8 + hl:8 + hl + ul]):
+            if t in (16, 33):                             # issuer key ID / fingerprint may sit unhashed
+                sub.setdefault(t, d)
+        if sub.get(16, fpr[-8:]) != fpr[-8:] or (33 in sub and sub[33][1:] != fpr):
+            continue                                      # someone else's certification
+        when = int.from_bytes(sub.get(2, b"\0\0\0\0"), "big")
+        if newest is None or when >= newest[0]:
+            newest = (when, int.from_bytes(sub[9], "big") if 9 in sub else 0)
+    day = lambda t: datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%d")
+    life = newest[1] if newest else 0
+    return {"key_id": fpr.hex().upper()[-16:], "created": day(created), "expires": day(created + life) if life else None}
 
 
 def pgp_key_id(armored: str):
     """PGP key ID (last 16 hex of the v4 fingerprint, what `gpg --import` prints; guide Appendix) or None."""
-    try:
-        tag, body = _first_packet(_pgp_data(armored))
-    except Exception:
+    return pgp_key_info(armored).get("key_id")
+
+
+def add_months(day: str, months: int) -> str:
+    """YYYY-MM-DD plus whole months; the day is cut to the month's last day (29 Feb + 12 months → 28 Feb)."""
+    d = datetime.strptime(day, "%Y-%m-%d")
+    y, m = divmod(d.month - 1 + months, 12)
+    y, m = d.year + y, m + 1
+    last = [31, 29 if y % 4 == 0 and (y % 100 or y % 400 == 0) else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1]
+    return f"{y:04d}-{m:02d}-{min(d.day, last):02d}"
+
+
+def today() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def pgp_expiry_problem(field: str, info: dict, today_: str):
+    """A key CFT cannot hold: expired, or expiring before the 1-month rotation reminder could be after today
+    (spec: the reminder date must be after the key's creation in CFT and before Rotate By)."""
+    exp = info.get("expires")
+    if not exp:
         return None
-    if tag != 6 or not body or body[0] != 4:
-        return None
-    return hashlib.sha1(b"\x99" + len(body).to_bytes(2, "big") + body).hexdigest().upper()[-16:]
+    if exp <= today_:
+        return f"{field}: the key expired on {exp}; ask for a current key"
+    if exp <= add_months(today_, KEY_REMINDER["value"]):
+        return (f"{field}: the key expires on {exp}, within a month: CFT's rotation reminder (1 month before Rotate "
+                "By) would fall before today; ask for a key that is valid longer")
+    return None
 
 
 def check_pgp_public_key(raw: str):
@@ -309,7 +405,8 @@ def names(code: str, team, env_label: str, env: str) -> dict:
 
 # ---------------------------------------------------------------- check
 
-def build_request(csv_path: Path, env: str, team, env_label, gobiz_ssh_pub, response_id, allow_test) -> dict:
+def build_request(csv_path: Path, env: str, team, env_label, gobiz_ssh_pub, response_id, allow_test,
+                  gobiz_pgp_pub=None) -> dict:
     header, rows = read_export(csv_path)
     idx = column_index(header)
     row = pick_response(rows, idx, response_id)
@@ -382,6 +479,10 @@ def build_request(csv_path: Path, env: str, team, env_label, gobiz_ssh_pub, resp
             pgp, why = check_pgp_public_key(pgp_raw)
             if why:
                 p.append(f"pgp_public_key: {why}")
+            else:
+                why = pgp_expiry_problem("pgp_public_key", pgp_key_info(pgp), today())
+                if why:
+                    p.append(why)
     elif pgp_raw:
         notes.append("pgp_public_key: given but GoBiz to agency encryption is not requested; not used")
 
@@ -395,8 +496,14 @@ def build_request(csv_path: Path, env: str, team, env_label, gobiz_ssh_pub, resp
             p.append("webhook_url: required when webhook = Yes")
         elif not re.fullmatch(r"https://[^\s/]+(/\S*)?", webhook_url):
             p.append("webhook_url: must be an https:// URL")
-        if not cell(row, idx, "webhook_password"):
+        elif len(webhook_url) > WEBHOOK_URL_MAX:
+            p.append(f"webhook_url: {len(webhook_url)} characters; CFT allows {WEBHOOK_URL_MAX}")
+        pw_len = len(cell(row, idx, "webhook_password"))     # length only: the value is never copied or shown
+        if not pw_len:
             p.append("webhook_password: required when webhook = Yes (the portal asks for it)")
+        elif not WEBHOOK_PASSWORD_LEN[0] <= pw_len <= WEBHOOK_PASSWORD_LEN[1]:
+            p.append(f"webhook_password: must be {WEBHOOK_PASSWORD_LEN[0]}-{WEBHOOK_PASSWORD_LEN[1]} characters "
+                     f"(CFT rule); the form's has {pw_len} — ask the agency for another")
 
     ips_raw = [x for x in re.split(r"[\s,;]+", cell(row, idx, "ip_addresses")) if x]
     ips = []
@@ -419,6 +526,19 @@ def build_request(csv_path: Path, env: str, team, env_label, gobiz_ssh_pub, resp
             why = f"cannot read file ({e.strerror})"
         if why:
             p.append(f"gobiz_ssh_pub: {why}")
+
+    gobiz_pgp = None
+    if gobiz_pgp_pub:
+        try:
+            gobiz_pgp, why = check_pgp_public_key(Path(gobiz_pgp_pub).read_text())
+        except OSError as e:
+            why = f"cannot read file ({e.strerror})"
+        why = why or pgp_expiry_problem("gobiz_pgp_pub", pgp_key_info(gobiz_pgp), today())
+        if why:
+            p.append(why if why.startswith("gobiz_pgp_pub:") else f"gobiz_pgp_pub: {why}")
+        elif not directions["agency_to_gobiz"]["encrypted"]:
+            notes.append("gobiz_pgp_pub: given but agency to GoBiz encryption is not requested; not used")
+            gobiz_pgp = None
 
     status = cell(row, idx, "download_status")
     if status and not status.lower().startswith("success"):
@@ -450,7 +570,10 @@ def build_request(csv_path: Path, env: str, team, env_label, gobiz_ssh_pub, resp
         "agency_ssh_public_key": agency_ssh,
         "agency_pgp_public_key": pgp,
         "agency_pgp_key_id": pgp_key_id(pgp) if pgp else None,
+        "agency_pgp_expires": pgp_key_info(pgp).get("expires") if pgp else None,
         "gobiz_ssh_public_key": gobiz_ssh,
+        "gobiz_pgp_public_key": gobiz_pgp,
+        "gobiz_pgp_key_id": pgp_key_id(gobiz_pgp) if gobiz_pgp else None,
         "webhook": {"wanted": webhook_wanted, "url": webhook_url if webhook_wanted else None,
                     "password": WEBHOOK_PASSWORD_NOTE if webhook_wanted else None},
         "ip_allow_list": {"needed": allow_list_needed, "entries": ips},
@@ -465,7 +588,8 @@ def cmd_check(a):
     if env is None:
         die("--env must be staging or prod")
     try:
-        req = build_request(Path(a.csv), env, a.team, a.env_label, a.gobiz_ssh_pub, a.response_id, a.allow_test)
+        req = build_request(Path(a.csv), env, a.team, a.env_label, a.gobiz_ssh_pub, a.response_id, a.allow_test,
+                            a.gobiz_pgp_pub)
     except Problems as e:
         for item in e.items:
             print(item, file=sys.stderr)
@@ -543,6 +667,39 @@ def workflow_step(req, n, direction) -> dict:
     return {"name": name, "kind": "workflow", "op": "create-workflow", "guide": "Step 7 + 7a", "body": body}
 
 
+GOBIZ_PGP_BLOCKED = ("GoBiz PGP public key not given (guide Step 5b); generate the key pair, then re-run check with "
+                     "--gobiz-pgp-pub, or record the existing key's ID if this agency already has one")
+
+
+def key_steps(req, n) -> list:
+    """Guide Step 5a/5b PGP keys as Admin API creates (spec: a Sender key's pair is made by CFT, which also sets
+    Rotate By to 1 year; a Receiver key takes our public key and a Rotate By date). KEY 1 and KEY 3: Sender;
+    KEY 2: the agency's key from the form; KEY 4: the GoBiz key from `check --gobiz-pgp-pub`."""
+    out = []
+
+    def step(name, guide, key_type, tags, pub=None, expires=None, blocked=None):
+        body = {"keyName": name, "keyType": key_type, "encryptionStandard": "PGP",
+                "rotationReminder": dict(KEY_REMINDER), "keyTags": [t for t in tags if t]}
+        if key_type == "RECEIVER":
+            body.update(publicKey=pub, rotateBy=expires or add_months(today(), 12))
+        s = {"name": name, "kind": "key", "op": "create-key", "guide": guide, "body": body}
+        if blocked:
+            s["blocked"] = blocked
+        return s
+
+    if req["directions"]["gobiz_to_agency"]["encrypted"]:
+        out.append(step(n["key_gobiz_to_agency_decrypt"], "Step 5a", "SENDER", [n["key_tag_gobiz_to_agency"]]))
+        out.append(step(n["key_gobiz_to_agency_encrypt"], "Step 5a", "RECEIVER",
+                        [n["key_tag_gobiz_to_slug"], req.get("agency_pgp_key_id")],
+                        req["agency_pgp_public_key"], req.get("agency_pgp_expires")))
+    if req["directions"]["agency_to_gobiz"]["encrypted"]:
+        tag, gobiz = n["key_tag_agency_to_gobiz"], req.get("gobiz_pgp_public_key")
+        out.append(step(n["key_agency_to_gobiz_decrypt"], "Step 5b", "SENDER", [tag]))
+        out.append(step(n["key_agency_to_gobiz_encrypt"], "Step 5b", "RECEIVER", [tag, req.get("gobiz_pgp_key_id")],
+                        gobiz, None, None if gobiz else GOBIZ_PGP_BLOCKED))
+    return out
+
+
 def build_plan(req: dict, rec=None) -> dict:
     """CFT calls + steps for a person. With reconcile.json: names chosen there, items already in CFT are reused
     (no call), and every create waits while a reconcile question is open or the run is stopped."""
@@ -566,6 +723,7 @@ def build_plan(req: dict, rec=None) -> dict:
         agency_body["httpsspa"] = False                                   # guide Step 4.2: never SPA
     steps.append({"name": n["agency_app"], "kind": "app", "op": "create-app",
                   "guide": "Step 4.1" if req["protocol"] == "SFTP" else "Step 4.2", "body": agency_body})
+    steps += key_steps(req, n)
     for direction in ("gobiz_to_agency", "agency_to_gobiz"):
         if req["directions"][direction]["enabled"]:
             steps.append(workflow_step(req, n, direction))
@@ -577,10 +735,15 @@ def build_plan(req: dict, rec=None) -> dict:
             s.pop("blocked", None)
         elif hold:
             s["blocked"] = hold
-    produced = {f"app:{s['name']}" for s in steps if s["kind"] == "app"}
+    # A key is created only for a workflow this plan still creates (a reused second-channel workflow has its keys)
+    used = {r for s in steps if s["kind"] == "workflow" and not s.get("existing") for r in find_refs(s["body"])}
+    steps = [s for s in steps if s["kind"] != "key" or s.get("existing") or f"key:{s['name']}" in used]
+    produced = {f"{s['kind']}:{s['name']}" for s in steps}
     for i, s in enumerate(steps, 1):
         s["id"] = i
-        s["needs"] = [] if s.get("existing") else sorted({r for r in find_refs(s["body"]) if r not in produced})
+        refs = set() if s.get("existing") else set(find_refs(s["body"]))
+        s["needs"] = sorted(r for r in refs if r not in produced)   # recorded by a person (webhooks, ...)
+        s["after"] = sorted(r for r in refs if r in produced)       # made by an earlier call of this plan
     for s in steps:
         s["forms"] = call_forms(req, s, n)
     manual = manual_steps(req, n, dec, steps)
@@ -611,38 +774,9 @@ def agency_key_file(k2: str) -> str:
     return f"portal/{k2}.asc"
 
 
-def key_forms(req, n, direction) -> list:
-    env, kid = req["env"], req.get("agency_pgp_key_id")
-    where = portal_at(env, "Keys", "Create Key")
-    import_id = "Copy the generated public key, run `pbpaste | gpg --import -` and add the key ID it prints as a second Key Tag"
-    if direction == "gobiz_to_agency":
-        k1, k2 = n["key_gobiz_to_agency_decrypt"], n["key_gobiz_to_agency_encrypt"]
-        return [
-            form(f"KEY 1 `{k1}`", where, [("Key Name", f"`{k1}`"), ("Key Type", "Sender"),
-                                          ("Encryption Standard", "PGP"), ("Key Expiry Date", "leave at 1 year"),
-                                          ("Key Tags", f"`{n['key_tag_gobiz_to_agency']}`")],
-                 ["Submit", import_id, RECORD_THEN], "key:" + k1),
-            form(f"KEY 2 `{k2}`", where, [
-                ("Key Name", f"`{k2}`"), ("Key Type", "Receiver"), ("Encryption Standard", "PGP"),
-                ("Rotate By, Rotation Reminder", "only if the agency's key expires (`gpg --show-keys "
-                 f"{agency_key_file(k2)}` shows `[expires: …]`): Rotate By = that date, Rotation Reminder = 1 Month(s); "
-                 "else leave them"),
-                ("Key Tags", f"`{n['key_tag_gobiz_to_slug']}` and " + (f"`{kid}`" if kid else "the agency key's PGP key ID")),
-                ("Public Key", f"paste all of `{agency_key_file(k2)}` (the agency's key from the form)")],
-                 ["Submit", RECORD_THEN], "key:" + k2)]
-    k3, k4, tag = n["key_agency_to_gobiz_decrypt"], n["key_agency_to_gobiz_encrypt"], n["key_tag_agency_to_gobiz"]
-    return [
-        form(f"KEY 3 `{k3}`", where, [("Key Name", f"`{k3}`"), ("Key Type", "Sender"), ("Encryption Standard", "PGP"),
-                                      ("Key Expiry Date", "leave at 1 year"), ("Key Tags", f"`{tag}`")],
-             ["Submit", import_id, RECORD_THEN], "key:" + k3),
-        form(f"KEY 4 `{k4}`", where, [("Key Name", f"`{k4}`"), ("Key Type", "Receiver"), ("Encryption Standard", "PGP"),
-                                      ("Key Expiry Date", "leave at 1 year"),
-                                      ("Key Tags", f"`{tag}` and the new GoBiz key's PGP key ID"),
-                                      ("Public Key", "output of `gpg --armor --export <key ID>` of the new GoBiz key")],
-             [f"Before: generate the GoBiz PGP key pair ({PGP_GUIDE}): ECC (sign and encrypt), valid `0` (no expiry), "
-              f"name and comment `{n['gobiz_pgp_key_name']}`, no passphrase",
-              "Submit", "Keep the private key for the receive job settings (Step 9, KMS-encrypted)", RECORD_THEN],
-             "key:" + k4)]
+WEBHOOK_BY_PERSON = ("A person, not the Admin API: the webhook password is long-lived and the proof-of-concept call "
+                     "runner puts the request into the ECS Exec command, which the cloud audit log records")
+READ_CHECK = "Optional check: `cft_call.py --env {env} --run <run> read-webhook <ID>` shows its name, URL and zone"
 
 
 def webhook_form(req, n) -> dict:
@@ -651,12 +785,13 @@ def webhook_form(req, n) -> dict:
                 [("Webhook Name", f"`{name}`"), ("Webhook URL", f"`{req['webhook']['url']}`"),
                  ("Password", f"the webhook password from the form export — {WEBHOOK_PASSWORD_NOTE}"),
                  ("Zone", f"{req['zone']} (same as the agency application)")],
-                ["Submit", RECORD_THEN], "webhook:" + name)
+                [WEBHOOK_BY_PERSON, "Submit", RECORD_THEN, READ_CHECK.format(env=req["env"])], "webhook:" + name)
 
 
 def lookup_form(req, name) -> dict:
     return form(f"Webhook `{name}` (GoBiz, already in CFT)", portal_at(req["env"], "Webhooks"),
-                [("Find", f"`{name}`")], ["Open it and copy its ID → give it to me (I run `record`)"], "webhook:" + name)
+                [("Find", f"`{name}`")], ["Open it and copy its ID → give it to me (I run `record`)",
+                                          READ_CHECK.format(env=req["env"])], "webhook:" + name)
 
 
 def agent_test_offer(req, job, secrets, does):
@@ -689,7 +824,9 @@ def test_forms(req, n) -> list:
         out.append(form(f"Step 8.2 — GoBiz to agency (`{f}`)", "your terminal, then the CFT portal", steps=[
             *([offer] if offer else []),
             connect,
-            *([f"Encrypt the guide's test.pdf with KEY 1's public key: `pbpaste | gpg --import -`, then "
+            *([f"Encrypt the guide's test.pdf with KEY 1's public key: `gpg --import keys/"
+               f"{n['key_gobiz_to_agency_decrypt']}.asc` (saved by its create; else copy it from the portal and "
+               "`pbpaste | gpg --import -`), then "
                f"`gpg --encrypt -r <KEY 1 PGP key ID> --output {test} test.pdf`"] if g2a["encrypted"] else []),
             f"`cd {f}` then `put {test}`; check the upload message",
             f"{portal_at(env, 'Logs')} → Filter Workflows by → Workflow Name `{f}` → find `{test}` and its status",
@@ -821,7 +958,9 @@ def handover_form(req, n) -> dict:
              f"first; the password goes to your clipboard and a 0600 file, and into the chat only if you ask")
     steps = [offer, f"Write `{cred}` with the fields above"]
     if key_file:
-        steps.append(f"{portal_at(env, 'Keys')} → `{n['key_agency_to_gobiz_decrypt']}` → copy its public key into `{key_file}`")
+        k3 = n["key_agency_to_gobiz_decrypt"]
+        steps.append(f"KEY 3's public key into `{key_file}`: `keys/{k3}.asc` (saved by its create; `cft_handover.py "
+                     f"build` takes it by itself), else {portal_at(env, 'Keys')} → `{k3}` → copy its public key")
     steps += [f"Zip password: `{ZIP_PASSWORD_CMD}`", f"`zip -e {zipf} {' '.join(spec['files'])}`",
               "Attach the zip to the Jira card; send the password over Slack, not in Jira",
               *(["Point the agency to the CFT curl guide to test the endpoint "
@@ -833,7 +972,7 @@ def handover_form(req, n) -> dict:
 def call_forms(req, s, n) -> list:
     """Create rows: the portal check, then what the create sends in the portal's words (for a check by eye)."""
     env, b = req["env"], s["body"]
-    menu = "Applications" if s["kind"] == "app" else "Workflows"
+    menu = {"app": "Applications", "key": "Keys", "workflow": "Workflows"}[s["kind"]]
     check = form(f"Portal check `{s['name']}`", portal_at(env, menu), [("Find", f"`{s['name']}`")],
                  ["Not there → tell me \"not there — create it\" (I create it through the Admin API)",
                   "Already there → give me its ID (I read it and compare it with the form; no create)"])
@@ -848,6 +987,23 @@ def call_forms(req, s, n) -> list:
         if b.get("httpsspa") is False:
             f.append(("This is a Single-Page Application", "never tick it"))
         then = ["One-time credentials are shown once: the create keeps them encrypted in `secrets.enc.json`"]
+    elif s["kind"] == "key":
+        sender = b["keyType"] == "SENDER"
+        f = [("Key Name", f"`{b['keyName']}`"), ("Key Type", b["keyType"].title()),
+             ("Encryption Standard", b["encryptionStandard"])]
+        if not sender:
+            agency = b["keyName"] == n["key_gobiz_to_agency_encrypt"]
+            f += [("Public Key", f"the agency's key from the form (`{agency_key_file(b['keyName'])}`)" if agency
+                   else "the GoBiz key given to `check --gobiz-pgp-pub`"),
+                  ("Rotate By", f"`{b['rotateBy']}`" + (" (the agency key's expiry)" if agency and
+                                                         b["rotateBy"] == req.get("agency_pgp_expires") else ""))]
+        else:
+            f.append(("Rotate By", "set by CFT: 1 year after the create"))
+        f += [("Rotation Reminder", f"{KEY_REMINDER['value']} Month(s)"),
+              ("Key Tags", ", ".join(f"`{t}`" for t in b["keyTags"]))]
+        then = (["CFT makes the key pair: the create saves the public key to `keys/<name>.asc` and prints its PGP "
+                 "key ID", "Guide convention: add that PGP key ID as a second Key Tag in the portal (the Admin API "
+                 "cannot change a key)"] if sender else [])
     else:
         md, pc = b["metadata"], b.get("policyConfig", {})
         f = [("Workflow Name", f"`{b['workflowName']}`"), ("Use Vanity ID", "ticked"),
@@ -879,29 +1035,20 @@ def manual_steps(req, n, dec=None, steps=()) -> list:
     if not req["gobiz_ssh_public_key"] and f"app:{n['gobiz_app']}" not in have:
         m.append({"guide": "Step 2", "what": "Generate the GoBiz SSH key pair with the molb-util onboarding tool "
                   "(npm run generate-gobiz-ssh-key), then re-run check with --gobiz-ssh-pub", "values": []})
-    reuse = " Skip a key that already exists from another team or channel of this agency and record its ID."
     app_edit = dec.get("app_edit")
     if app_edit:                                             # replace the channel: same application, edited by a person
         m.append({"guide": "Step 4 (edit)", "what": f"In the CFT portal, edit application {app_edit['app']}: "
                   + "; ".join(app_edit["changes"]) + " (the Admin API cannot update applications; at the switch time "
                   f"agreed with the agency — their {app_edit['old']} connection stops then). Note the new credentials "
                   "for Step 10", "values": []})
-    if req["directions"]["gobiz_to_agency"]["encrypted"]:
-        k1, k2 = n["key_gobiz_to_agency_decrypt"], n["key_gobiz_to_agency_encrypt"]
-        m.append({"guide": "Step 5a", "what": (
-            f"In the CFT portal (Keys): KEY 1 `{k1}` (Sender, PGP, expiry 1 year, tags `{n['key_tag_gobiz_to_agency']}` "
-            f"+ its PGP key ID); KEY 2 `{k2}` (Receiver, PGP, paste the agency's public key from the form, tags "
-            f"`{n['key_tag_gobiz_to_slug']}` + the agency key's PGP key ID"
-            + (f" `{req['agency_pgp_key_id']}`" if req.get("agency_pgp_key_id") else "") + "). Record each key ID." + reuse),
-            "values": [k1, k2], "record": ["key:" + k1, "key:" + k2], "forms": key_forms(req, n, "gobiz_to_agency")})
-    if req["directions"]["agency_to_gobiz"]["encrypted"]:
-        k3, k4 = n["key_agency_to_gobiz_decrypt"], n["key_agency_to_gobiz_encrypt"]
-        m.append({"guide": "Step 5b", "what": (
-            f"In the CFT portal (Keys): KEY 3 `{k3}` (Sender, PGP, expiry 1 year, tags `{n['key_tag_agency_to_gobiz']}` "
-            f"+ its PGP key ID). Generate the GoBiz PGP key pair (ECC sign and encrypt, no expiry, no passphrase, "
-            f"name `{n['gobiz_pgp_key_name']}`), then KEY 4 `{k4}` (Receiver, PGP, paste that public key, tags "
-            f"`{n['key_tag_agency_to_gobiz']}` + its PGP key ID). Record each key ID." + reuse),
-            "values": [k3, k4], "record": ["key:" + k3, "key:" + k4], "forms": key_forms(req, n, "agency_to_gobiz")})
+    k4 = n["key_agency_to_gobiz_encrypt"]
+    if not req.get("gobiz_pgp_public_key") and any(s["kind"] == "key" and s["name"] == k4 and not s.get("existing")
+                                                   for s in steps):
+        m.append({"guide": "Step 5b", "what": f"Generate the GoBiz PGP key pair ({PGP_GUIDE}): ECC (sign and "
+                  f"encrypt), valid `0` (no expiry), name and comment `{n['gobiz_pgp_key_name']}`, no passphrase. Keep "
+                  "the private key for the receive job settings (Step 9, KMS-encrypted), then re-run check with "
+                  f"--gobiz-pgp-pub (the file of `gpg --armor --export <key ID>`) and plan, so KEY 4 `{k4}` can be "
+                  "created", "values": []})
     if req["webhook"]["wanted"]:
         m.append({"guide": "Step 6", "what": f"Create the agency webhook in the portal (zone {req['zone']}) with the URL "
                   "from the form and the password from the form export, then record its ID",
@@ -959,6 +1106,10 @@ def plan_order(steps, manual) -> list:
 
 def short_settings(s) -> str:
     b = s["body"]
+    if s["kind"] == "key":
+        return (f"{b['keyType'].title()}, {b['encryptionStandard']}, "
+                + ("CFT makes the key pair" if b["keyType"] == "SENDER" else f"rotate by {b['rotateBy']}")
+                + (f", tags {', '.join(b['keyTags'])}" if b["keyTags"] else ""))
     if s["kind"] == "app":
         bits = [b["appZone"], b["appType"]] + ([b["sftpClientAuth"]] if "sftpClientAuth" in b else [])
         return ", ".join(bits)
@@ -973,7 +1124,7 @@ def short_settings(s) -> str:
 WHO = {"call": "👤 check portal → 🤖 create", "record": "👤 you → 🤖 records the ID",
        "person": "👤 you", "agent+person": "🤖 + 👤"}
 WHO_LEGEND = ("🤖 = this command does it · 👤 = you, in the CFT portal or outside. The Admin API cannot list "
-              "applications or workflows, so before each create you check the portal: already there → give its ID "
+              "applications, keys or workflows, so before each create you check the portal: already there → give its ID "
               "(recorded, not created); not there → it is created after your yes.")
 
 
@@ -1064,8 +1215,9 @@ def progress_rows(plan, ids=None, marks=None) -> list:
         elif s.get("blocked"):
             r["state"] = "blocked"
         else:
-            left = [ref for ref in s["needs"] if not items.get(ref, {}).get("id")]
-            r["waits"] = list(dict.fromkeys(owner.get(ref, ref) for ref in left))
+            left = [ref for ref in s["needs"] + s.get("after", []) if not items.get(ref, {}).get("id")]
+            ws = {owner.get(ref, ref) for ref in left}
+            r["waits"] = sorted(w for w in ws if isinstance(w, int)) + sorted(w for w in ws if isinstance(w, str))
             r["state"] = "waiting" if left else "ready"
     calls = [x for x in rows if "call" in x]
     for r in (x for x in rows if "manual" in x):
@@ -1297,7 +1449,7 @@ def known_refs(plan) -> dict:
     """'kind:name' -> kind, for every name the run can hold: plan steps and every slot they wait for."""
     out = {f"{s['kind']}:{s['name']}": s["kind"] for s in plan["steps"]}
     for s in plan["steps"]:
-        out.update({r: r.split(":", 1)[0] for r in s["needs"]})
+        out.update({r: r.split(":", 1)[0] for r in s["needs"] + s.get("after", [])})
     for m in plan["manual"]:
         out.update({r: r.split(":", 1)[0] for r in m.get("record", [])})
     return out
@@ -1346,7 +1498,7 @@ DIR_JOB = {"gobiz_to_agency": "send", "agency_to_gobiz": "receive"}
 AGENCY_END = {"gobiz_to_agency": "receiverApp", "agency_to_gobiz": "senderApp"}
 GOBIZ_END = {"gobiz_to_agency": "senderApp", "agency_to_gobiz": "receiverApp"}
 END_LABEL = {"receiverApp": "receiver app", "senderApp": "sender app"}
-QUOTA = {"staging": {"application": 50, "workflow": 25}}          # per project (SKILL.md limits)
+QUOTA = {"application": 100, "workflow": 50}          # per project, every env (Admin API spec 1.0.0)
 SETTABLE = {"agency_app": "agency_app", "gobiz_to_agency": "gobiz_to_agency", "agency_to_gobiz": "agency_to_gobiz",
             "agency_key": "key_gobiz_to_agency_encrypt"}
 NOT_IN_GUIDE = "not covered by the CFT guide; check it in the portal first"
@@ -1429,8 +1581,7 @@ def key2_name(slug: str) -> str:
 
 
 def slots(env: str, what: str) -> str:
-    q = QUOTA.get(env, {}).get(what)
-    return f"Uses 1 of the {q} {what} slots in the {env} project" if q else f"Uses 1 {what} slot of the project quota"
+    return f"Uses 1 of the {QUOTA[what]} {what} slots in the {env} project"
 
 
 def option(key, label, effects, recommended=False) -> dict:
@@ -1628,8 +1779,8 @@ def reconcile_run(req: dict, ids: dict, apps: dict, wfs: dict, prev: dict, answe
             "agency_key", f"{label(wid, w)} encrypts files for the agency with CFT key `{k2}`. {form_key}",
             [option("same", f"Yes — same key: reuse `{k2}`", ["Nothing changes for the agency's decryption"]),
              option("new", f"No — the agency sent a new key: add it as `{new_key}`", [
-                 f"A person creates the key in the portal (Keys, Receiver, PGP, tags `{tag}` + `{kid or '<key ID>'}`) "
-                 "and records its ID (change the name with --set agency_key=NAME)", *effects])])
+                 f"The agent creates it through the Admin API after your yes (Receiver, PGP, the form's key, tags "
+                 f"`{tag}` + `{kid or '<key ID>'}`; change the name with --set agency_key=NAME)", *effects])])
         if ans == "same":
             records[f"key:{enc_name}"] = k2
         elif ans == "new":
@@ -2481,8 +2632,8 @@ def report_markdown(run: Path, req, plan, ids, calls, config_dir, recon=None) ->
         elif s.get("blocked"):
             nxt.append(f"`{s['name']}`: {s['blocked']}")
         else:
-            waits = [r for r in s["needs"] if not items.get(r, {}).get("id")]
-            nxt.append(f"`{s['name']}`: record {', '.join(f'`{w}`' for w in waits)} first" if waits
+            waits = [r for r in s["needs"] + s.get("after", []) if not items.get(r, {}).get("id")]
+            nxt.append(f"`{s['name']}`: create or record {', '.join(f'`{w}`' for w in waits)} first" if waits
                        else f"Create `{s['name']}` (needs the developer's yes)")
     lines += [f"{i}. {t}" for i, t in enumerate(nxt, 1)] or ["1. All CFT calls done; finish the steps for a person"]
     if recon:
@@ -2513,6 +2664,8 @@ def main(argv=None):
     p.add_argument("--team", help="team name for a multi-team agency (the form has no team field)")
     p.add_argument("--env-label", help="env part of the workflow names (default: --env), for example stg to stay within 24; webhook names keep --env")
     p.add_argument("--gobiz-ssh-pub", help="GoBiz SSH public key file from guide Step 2")
+    p.add_argument("--gobiz-pgp-pub", help="GoBiz PGP public key file from guide Step 5b (KEY 4, agency to GoBiz "
+                   "encryption): `gpg --armor --export <key ID>`")
     p.add_argument("--response-id", help="pick one response when the export holds several")
     p.add_argument("--allow-test", action="store_true", help="accept the TEST agency (proof of concept only)")
     p.set_defaults(fn=cmd_check)

@@ -1,0 +1,3172 @@
+openapi: 3.1.0
+info:
+  title: CFT Admin API (Beta)
+  version: 1.0.0
+  description: |
+    CFT Admin APIs enable agencies to automate the provisioning and management of CFT resources through machine-to-machine integration. This API is currently in beta.
+servers:
+- url: https://admin-api.cft.stack.gov.sg
+  description: Production
+security:
+- azureAdBearer: []
+tags:
+- name: Health Check
+  description: Verify API connectivity
+- name: Applications
+  description: Create and read applications
+- name: Keys
+  description: Create and read encryption and signing keys
+- name: Workflows
+  description: Create and read file transfer workflows
+- name: Webhooks
+  description: Create and read webhook endpoints
+paths:
+  /admin/v1/health:
+    get:
+      summary: Health check
+      operationId: healthCheck
+      description: |
+        Returns a 200 response when the Admin API is reachable. Use this endpoint to verify API connectivity before making other requests.
+      tags:
+      - Health Check
+      security: []
+      responses:
+        '200':
+          description: API is healthy and reachable.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    examples:
+                    - ok
+              examples:
+                healthy:
+                  value:
+                    status: ok
+  /admin/v1/applications:
+    post:
+      summary: Create application
+      operationId: createApplication
+      tags:
+      - Applications
+      description: |
+        Creates a new application under the specified project. Supported application types: HTTPS Client, SFTP Client, and SFTP Server.
+
+        **Required scope:** `Create.App` must be present in the caller's TechPass token.
+
+        **Project access:** The caller app must be mapped to the project specified in `projectId`. A mismatch returns `403 PROJECT_ACCESS_DENIED`.
+
+        Include the following headers:
+
+        ```
+        Authorization: Bearer <techpass_access_token>
+        Content-Type: application/json
+        Accept: application/json
+        ```
+
+        ### Rate limits
+        50 requests per 2 minutes per source IP, shared across all Admin API endpoints. Exceeding returns `429 RATE_LIMITED` with `Retry-After`, `X-RateLimit-Limit`, and `X-RateLimit-Remaining` headers.
+
+        **Per-project quota:** Maximum 100 applications per project. Exceeding returns `429 QUOTA_EXCEEDED`.
+      security:
+      - azureAdBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AppCreateRequest'
+            examples:
+              httpsClient:
+                summary: HTTPS Client
+                value:
+                  projectId: 01GBC6KHRKRYXJDESP16CCGTDC
+                  appName: my-https-app
+                  appZone: Internet
+                  appType: HTTPS Client
+                  httpsspa: false
+              sftpClient:
+                summary: SFTP Client (SSH Key AND Password)
+                value:
+                  projectId: 01GBC6KHRKRYXJDESP16CCGTDC
+                  appName: my-sftp-client
+                  appZone: Internet
+                  appType: SFTP Client
+                  sftpClientAuth: SSH Key AND Password
+                  sftpClientSSH: ssh-rsa AAAA...
+              sftpServer:
+                summary: SFTP Server
+                value:
+                  projectId: 01GBC6KHRKRYXJDESP16CCGTDC
+                  appName: my-sftp-server
+                  appZone: Intranet
+                  appType: SFTP Server
+                  sftpServerHostname: sftp.example.com:22
+                  sftpServerAuth: SSH Key AND Password
+                  sftpServerUser: transferuser
+                  sftpServerPass: <your_password>
+      responses:
+        '201':
+          description: Application created successfully.
+          headers:
+            Location:
+              description: URL of the newly created application resource.
+              schema:
+                type: string
+            Cache-Control:
+              description: Always "no-store, no-cache, private" — the creation response may contain a one-time secret and must not be cached.
+              schema:
+                type: string
+            Pragma:
+              description: Always "no-cache" (HTTP/1.0 back-compat for the same reason).
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/App'
+              examples:
+                httpsClientCreated:
+                  summary: HTTPS Client application created
+                  value:
+                    clientId: 01KNNKBAVR71GBENEFP9JY0ZEX
+                    projectId: 01GBC6KHRKRYXJDESP16CCGTDC
+                    appName: qa
+                    appZone: Internet
+                    appType: HTTPS Client
+                    createdAt: '2026-04-08T11:49:00Z'
+                    clientSecret: <shown once at creation only>
+                sftpClientKeyOnly:
+                  summary: SFTP Client created (SSH Key ONLY)
+                  value:
+                    clientId: 01KNNKBAVR71GBENEFP9JY0ZEX
+                    projectId: 01GBC6KHRKRYXJDESP16CCGTDC
+                    appName: my-sftp-client
+                    appZone: Internet
+                    appType: SFTP Client
+                    createdAt: '2026-04-08T11:49:00Z'
+                    cftSftpServerHostname: sftp.cft.stack.gov.sg
+                    sftpClientUsername: 01KNNKBAVR71GBENEFP9JY0ZEX
+                sftpClientKeyAndPassword:
+                  summary: SFTP Client created (SSH Key AND Password)
+                  value:
+                    clientId: 01KNNKBAVR71GBENEFP9JY0ZEZ
+                    projectId: 01GBC6KHRKRYXJDESP16CCGTDC
+                    appName: my-sftp-client-pw
+                    appZone: Internet
+                    appType: SFTP Client
+                    createdAt: '2026-04-08T11:49:00Z'
+                    cftSftpServerHostname: sftp-pw.cft.stack.gov.sg
+                    sftpClientUsername: 01KNNKBAVR71GBENEFP9JY0ZEZ
+                    sftpClientPassword: <shown once at creation only>
+                sftpServerCreated:
+                  summary: SFTP Server application created (SSH Key AND Password)
+                  value:
+                    clientId: 01KNNKBAVR71GBENEFP9JY0ZEY
+                    projectId: 01GBC6KHRKRYXJDESP16CCGTDC
+                    appName: my-sftp-server
+                    appZone: Intranet
+                    appType: SFTP Server
+                    createdAt: '2026-04-08T11:50:00Z'
+                    sshUserPublicKey: ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAB...
+                sftpServerKeyOnly:
+                  summary: SFTP Server application created (SSH Key ONLY)
+                  value:
+                    clientId: 01KNNKBAVR71GBENEFP9JY0ZEW
+                    projectId: 01GBC6KHRKRYXJDESP16CCGTDC
+                    appName: my-sftp-server-key
+                    appZone: Intranet
+                    appType: SFTP Server
+                    createdAt: '2026-04-08T11:50:00Z'
+                    sshUserPublicKey: ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAB...
+        '400':
+          description: |
+            Bad request – one or more required fields are missing or contain invalid values. This includes submitting a form with no Application Name, Application Zone, or Application Type selected.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                missingRequiredFields:
+                  summary: No values selected (empty form submission)
+                  value:
+                    status: 400
+                    code: VALIDATION_ERROR
+                    message: Invalid request. Please check that you've entered the right details.
+                    details:
+                    - field: projectId
+                      issue: This field is required.
+                    - field: appName
+                      issue: This field is required.
+                    - field: appZone
+                      issue: This field is required.
+                    - field: appType
+                      issue: This field is required.
+                missingAppName:
+                  summary: Only Application Name missing
+                  value:
+                    status: 400
+                    code: VALIDATION_ERROR
+                    message: Invalid request. Please check that you've entered the right details.
+                    details:
+                    - field: appName
+                      issue: This field is required.
+                missingSftpClientCredentials:
+                  summary: SFTP Client missing SSH public key
+                  value:
+                    status: 400
+                    code: VALIDATION_ERROR
+                    message: Invalid request. Please check that you've entered the right details.
+                    details:
+                    - field: sftpClientSSH
+                      issue: This field is required when appType is "SFTP Client".
+                missingSftpServerCredentials:
+                  summary: SFTP Server missing hostname and auth fields
+                  value:
+                    status: 400
+                    code: VALIDATION_ERROR
+                    message: Invalid request. Please check that you've entered the right details.
+                    details:
+                    - field: sftpServerHostname
+                      issue: This field is required when appType is "SFTP Server".
+                    - field: sftpServerAuth
+                      issue: This field is required when appType is "SFTP Server".
+                    - field: sftpServerUser
+                      issue: This field is required when appType is "SFTP Server".
+        '401':
+          description: Unauthorized – missing or invalid credentials.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Forbidden – caller not allowed to create applications.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Conflict – application with the same name already exists.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Unprocessable entity – semantic validation failed (e.g. invalid zone, missing SFTP credentials).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: |
+            Too Many Requests. Both limits return this same 429 status, so check the `code` field to tell them apart: `QUOTA_EXCEEDED` means the per-project application quota was reached (max 100), while `RATE_LIMITED` means the request-rate throttle was hit (50 requests / 2 minutes per source IP by default).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying. Present on rate-throttle (RATE_LIMITED) responses.
+              schema:
+                type: integer
+            X-RateLimit-Limit:
+              description: Maximum number of requests allowed in the current window.
+              schema:
+                type: integer
+            X-RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                quotaExceeded:
+                  summary: Per-project application quota reached
+                  value:
+                    status: 429
+                    code: QUOTA_EXCEEDED
+                    message: Application limit reached for this project (max 100).
+                rateLimited:
+                  summary: Request-rate throttle hit
+                  value:
+                    status: 429
+                    code: RATE_LIMITED
+                    message: Too many requests. Please retry after the period indicated in Retry-After.
+        '500':
+          description: Internal server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /admin/v1/applications/{applicationId}:
+    get:
+      summary: Read application
+      operationId: readApplication
+      tags:
+      - Applications
+      description: |
+        Returns the full details of a single non-deleted application. Response fields vary by application type (HTTPS Client, SFTP Client, SFTP Server). Fields that do not apply are omitted.
+
+        **Required scope:** `Read.App` must be present in the caller's TechPass token.
+
+        **Project access:** The caller app must be mapped to the project that owns the requested application. An application in an unmapped project returns `403 PROJECT_ACCESS_DENIED`.
+
+        Include the following headers:
+
+        ```
+        Authorization: Bearer <techpass_access_token>
+        Content-Type: application/json
+        Accept: application/json
+        ```
+
+        Secrets (`clientSecret`, `sftpClientPassword`) are one-time values issued only at creation and are never returned by this endpoint.
+
+        ### Rate limits
+        50 requests per 2 minutes per source IP, shared across all Admin API endpoints. Exceeding returns `429 RATE_LIMITED` with `Retry-After`, `X-RateLimit-Limit`, and `X-RateLimit-Remaining` headers.
+      security:
+      - azureAdBearer: []
+      parameters:
+      - name: applicationId
+        in: path
+        required: true
+        description: 26-character ULID of the application to read (case-insensitive).
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Application found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicationResponse'
+              examples:
+                httpsClient:
+                  summary: HTTPS Client
+                  value:
+                    clientId: 01JB3K2M4PQRST5UVWXYZ12345
+                    projectId: 01JA1B2C3D4E5F6G7H8J9K0LMN
+                    appName: My HTTPS App
+                    appZone: Internet
+                    appType: HTTPS Client
+                    createdAt: '2026-09-28T08:00:00.000000Z'
+                    httpsspa: false
+                    clientSecretRegistrationDate: '2026-09-28'
+                    clientSecretAge: 4 day(s)
+                sftpClient:
+                  summary: SFTP Client
+                  value:
+                    clientId: 01JB3K2M4PQRST5UVWXYZ12345
+                    projectId: 01JA1B2C3D4E5F6G7H8J9K0LMN
+                    appName: My SFTP Client
+                    appZone: Internet
+                    appType: SFTP Client
+                    createdAt: '2026-09-28T08:00:00.000000Z'
+                    cftSftpServerHostname: sftp.cft.stack.gov.sg
+                    sftpClientUsername: 01JB3K2M4PQRST5UVWXYZ12345
+                    sftpClientAuth: SSH Key ONLY
+                    sftpClientSSH: ssh-rsa AAAA...
+                sftpServer:
+                  summary: SFTP Server
+                  value:
+                    clientId: 01JB3K2M4PQRST5UVWXYZ12345
+                    projectId: 01JA1B2C3D4E5F6G7H8J9K0LMN
+                    appName: My SFTP Server
+                    appZone: Intranet
+                    appType: SFTP Server
+                    createdAt: '2026-09-28T08:00:00.000000Z'
+                    sftpServerHostname: sftp.agency.gov.sg:22
+                    sftpServerAuth: SSH Key ONLY
+                    sftpServerUser: sftpuser01
+                    sshUserPublicKey: ssh-rsa AAAA...
+                    sshPublicKeyRegistrationDate: '2026-09-28'
+                    sshPublicKeyAge: 4 day(s)
+        '400':
+          description: Bad request – applicationId is not a valid ULID.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                invalidUlid:
+                  value:
+                    status: 400
+                    code: BAD_REQUEST
+                    message: applicationId must be a valid ULID.
+        '401':
+          description: |
+            UNAUTHORIZED – Authorization header missing, empty, or not a Bearer token. INVALID_TOKEN – token is malformed, expired, or otherwise invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            FORBIDDEN – token missing Read.App role, or caller not permitted to use the Admin API. PROJECT_ACCESS_DENIED – application belongs to a project not mapped to the caller.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                missingRole:
+                  value:
+                    status: 403
+                    code: FORBIDDEN
+                    message: Token does not have the Read.App role.
+                projectDenied:
+                  value:
+                    status: 403
+                    code: PROJECT_ACCESS_DENIED
+                    message: Caller is not allowed to access applications in the specified project.
+        '404':
+          description: Not found – application does not exist or has been deleted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                notFound:
+                  value:
+                    status: 404
+                    code: NOT_FOUND
+                    message: The specified application does not exist.
+        '429':
+          description: Too Many Requests – rate throttle hit (50 req / 2 min per source IP).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                rateLimited:
+                  value:
+                    status: 429
+                    code: RATE_LIMITED
+                    message: Too many requests. Please retry after the period indicated in Retry-After.
+        '500':
+          description: Internal server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /admin/v1/keys:
+    post:
+      summary: Create key
+      operationId: createKey
+      tags:
+      - Keys
+      description: |
+        Creates a new encryption or signing key under the specified project.
+
+        **Required scope:** `Create.Key` must be present in the caller's TechPass token.
+
+        **Project access:** The caller app must be mapped to the project specified in `projectId`. A mismatch returns `403 PROJECT_ACCESS_DENIED`.
+
+        Include the following headers:
+
+        ```
+        Authorization: Bearer <techpass_access_token>
+        Content-Type: application/json
+        Accept: application/json
+        ```
+
+        ### Key types
+
+        | keyType | encryptionStandard | Public key | rotateBy |
+        |---|---|---|---|
+        | `SENDER` | PGP, SLIFT | CFT generates (returned in response) | Server-set: creation + 1 year |
+        | `RECEIVER` | PGP, SLIFT | User provides (in request) | User provides |
+        | `SENDER_SIGNATURE_VERIFICATION` | PGP only | User provides (in request) | User provides |
+        | `RECEIVER_FILE_SIGNING` | PGP only | CFT generates (returned in response) | Server-set: creation + 1 year |
+
+        Mandatory for all key types: `projectId`, `keyName`, `keyType`, `encryptionStandard`, `rotationReminder`. `keyCreationDate` is set server-side. `keyTags` is optional.
+
+        ### Rate limits
+        50 requests per 2 minutes per source IP, shared across all Admin API endpoints. Exceeding returns `429 RATE_LIMITED` with `Retry-After`, `X-RateLimit-Limit`, and `X-RateLimit-Remaining` headers.
+      security:
+      - azureAdBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KeyCreateRequest'
+            examples:
+              pgpSender:
+                summary: PGP Sender (CFT-generated)
+                value:
+                  projectId: 01KNNK8Z3M5T2QWERTY12345AB
+                  keyName: agency-a-sender-2026
+                  keyType: SENDER
+                  encryptionStandard: PGP
+                  rotationReminder:
+                    value: 1
+                    unit: MONTH
+                  keyTags:
+                  - agency-a
+                  - prod
+              sliftSender:
+                summary: SLIFT Sender (CFT-generated)
+                value:
+                  projectId: 01KNNK8Z3M5T2QWERTY12345AB
+                  keyName: agency-a-slift-sender
+                  keyType: SENDER
+                  encryptionStandard: SLIFT
+                  rotationReminder:
+                    value: 1
+                    unit: MONTH
+              pgpReceiver:
+                summary: PGP Receiver (user-provided)
+                value:
+                  projectId: 01KNNK8Z3M5T2QWERTY12345AB
+                  keyName: agency-b-pgp-receiver
+                  keyType: RECEIVER
+                  encryptionStandard: PGP
+                  publicKey: '-----BEGIN PGP PUBLIC KEY BLOCK-----
+
+                    ...
+
+                    -----END PGP PUBLIC KEY BLOCK-----'
+                  rotateBy: '2027-06-30'
+                  rotationReminder:
+                    value: 1
+                    unit: MONTH
+                  keyTags:
+                  - agency-b
+              sliftReceiver:
+                summary: SLIFT Receiver (user-provided)
+                value:
+                  projectId: 01KNNK8Z3M5T2QWERTY12345AB
+                  keyName: agency-b-receiver
+                  keyType: RECEIVER
+                  encryptionStandard: SLIFT
+                  publicKey: '-----BEGIN CERTIFICATE-----
+
+                    ...
+
+                    -----END CERTIFICATE-----'
+                  rotateBy: '2027-06-30'
+                  rotationReminder:
+                    value: 1
+                    unit: MONTH
+              pgpSenderSignatureVerification:
+                summary: PGP Sender Signature Verification (user-provided)
+                value:
+                  projectId: 01KNNK8Z3M5T2QWERTY12345AB
+                  keyName: agency-c-sig-verify
+                  keyType: SENDER_SIGNATURE_VERIFICATION
+                  encryptionStandard: PGP
+                  publicKey: '-----BEGIN PGP PUBLIC KEY BLOCK-----
+
+                    ...
+
+                    -----END PGP PUBLIC KEY BLOCK-----'
+                  rotateBy: '2027-03-31'
+                  rotationReminder:
+                    value: 30
+                    unit: DAY
+              pgpReceiverFileSigning:
+                summary: PGP Receiver File Signing (CFT-generated, mandatory fields only)
+                value:
+                  projectId: 01KNNK8Z3M5T2QWERTY12345AB
+                  keyName: cft-file-signing
+                  keyType: RECEIVER_FILE_SIGNING
+                  encryptionStandard: PGP
+                  rotationReminder:
+                    value: 2
+                    unit: WEEK
+      responses:
+        '201':
+          description: Key created
+          headers:
+            Location:
+              description: URL of the newly created key resource.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Key'
+              examples:
+                pgpSender:
+                  summary: PGP Sender (CFT-generated public key, rotateBy = creation + 1y)
+                  value:
+                    keyId: 01KNNKD4R7H2B8X9C0V1N2M3QP
+                    projectId: 01KNNK8Z3M5T2QWERTY12345AB
+                    keyName: agency-a-sender-2026
+                    keyType: SENDER
+                    encryptionStandard: PGP
+                    keyStatus: ACTIVE
+                    publicKey: '-----BEGIN PGP PUBLIC KEY BLOCK-----
+
+                      ...
+
+                      -----END PGP PUBLIC KEY BLOCK-----'
+                    keyCreationDate: '2026-09-28'
+                    rotateBy: '2027-09-28'
+                    rotationReminder:
+                      value: 1
+                      unit: MONTH
+                    reminderDate: '2027-08-28'
+                    keyTags:
+                    - agency-a
+                    - prod
+                sliftSender:
+                  summary: SLIFT Sender (CFT-generated public key, rotateBy = creation + 1y)
+                  value:
+                    keyId: 01KNNKD4R7H2B8X9C0V1N2M3QR
+                    projectId: 01KNNK8Z3M5T2QWERTY12345AB
+                    keyName: agency-a-slift-sender
+                    keyType: SENDER
+                    encryptionStandard: SLIFT
+                    keyStatus: ACTIVE
+                    publicKey: '-----BEGIN CERTIFICATE-----
+
+                      ...
+
+                      -----END CERTIFICATE-----'
+                    keyCreationDate: '2026-09-28'
+                    rotateBy: '2027-09-28'
+                    rotationReminder:
+                      value: 1
+                      unit: MONTH
+                    reminderDate: '2027-08-28'
+                    keyTags: []
+                pgpReceiver:
+                  summary: PGP Receiver (user-provided public key and rotateBy)
+                  value:
+                    keyId: 01KNNKD4R7H2B8X9C0V1N2M3QS
+                    projectId: 01KNNK8Z3M5T2QWERTY12345AB
+                    keyName: agency-b-pgp-receiver
+                    keyType: RECEIVER
+                    encryptionStandard: PGP
+                    keyStatus: ACTIVE
+                    publicKey: '-----BEGIN PGP PUBLIC KEY BLOCK-----
+
+                      ...
+
+                      -----END PGP PUBLIC KEY BLOCK-----'
+                    keyCreationDate: '2026-09-28'
+                    rotateBy: '2027-06-30'
+                    rotationReminder:
+                      value: 1
+                      unit: MONTH
+                    reminderDate: '2027-05-30'
+                    keyTags:
+                    - agency-b
+                sliftReceiver:
+                  summary: SLIFT Receiver (user-provided public key and rotateBy)
+                  value:
+                    keyId: 01KNNKD4R7H2B8X9C0V1N2M3QT
+                    projectId: 01KNNK8Z3M5T2QWERTY12345AB
+                    keyName: agency-b-receiver
+                    keyType: RECEIVER
+                    encryptionStandard: SLIFT
+                    keyStatus: ACTIVE
+                    publicKey: '-----BEGIN CERTIFICATE-----
+
+                      ...
+
+                      -----END CERTIFICATE-----'
+                    keyCreationDate: '2026-09-28'
+                    rotateBy: '2027-06-30'
+                    rotationReminder:
+                      value: 1
+                      unit: MONTH
+                    reminderDate: '2027-05-30'
+                    keyTags: []
+                pgpSenderSignatureVerification:
+                  summary: PGP Sender Signature Verification (user-provided public key and rotateBy)
+                  value:
+                    keyId: 01KNNKD4R7H2B8X9C0V1N2M3QV
+                    projectId: 01KNNK8Z3M5T2QWERTY12345AB
+                    keyName: agency-c-sig-verify
+                    keyType: SENDER_SIGNATURE_VERIFICATION
+                    encryptionStandard: PGP
+                    keyStatus: ACTIVE
+                    publicKey: '-----BEGIN PGP PUBLIC KEY BLOCK-----
+
+                      ...
+
+                      -----END PGP PUBLIC KEY BLOCK-----'
+                    keyCreationDate: '2026-09-28'
+                    rotateBy: '2027-03-31'
+                    rotationReminder:
+                      value: 30
+                      unit: DAY
+                    reminderDate: '2027-03-01'
+                    keyTags:
+                    - agency-c
+                    - signing
+                pgpReceiverFileSigning:
+                  summary: PGP Receiver File Signing (CFT-generated public key)
+                  value:
+                    keyId: 01KNNKD4R7H2B8X9C0V1N2M3QW
+                    projectId: 01KNNK8Z3M5T2QWERTY12345AB
+                    keyName: cft-file-signing
+                    keyType: RECEIVER_FILE_SIGNING
+                    encryptionStandard: PGP
+                    keyStatus: ACTIVE
+                    publicKey: '-----BEGIN PGP PUBLIC KEY BLOCK-----
+
+                      ...
+
+                      -----END PGP PUBLIC KEY BLOCK-----'
+                    keyCreationDate: '2026-09-28'
+                    rotateBy: '2027-09-28'
+                    rotationReminder:
+                      value: 2
+                      unit: WEEK
+                    reminderDate: '2027-09-14'
+                    keyTags: []
+        '400':
+          description: |
+            Missing mandatory fields, field not allowed for keyType, or invalid field values (e.g. invalid keyName, invalid or weak public key, rotateBy not in the future, reminder date not between keyCreationDate and rotateBy).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                fieldNotAllowed:
+                  summary: rotateBy sent for a CFT-generated key type
+                  value:
+                    status: 400
+                    code: VALIDATION_ERROR
+                    message: Invalid request. Please check that you've entered the right details.
+                    details:
+                    - field: rotateBy
+                      issue: Not allowed for keyType SENDER; set server-side to keyCreationDate + 1 year.
+                missingReminder:
+                  summary: rotationReminder not provided
+                  value:
+                    status: 400
+                    code: VALIDATION_ERROR
+                    message: Invalid request. Please check that you've entered the right details.
+                    details:
+                    - field: rotationReminder
+                      issue: This field is required.
+        '401':
+          description: |
+            UNAUTHORIZED – Authorization header missing, empty, or not a Bearer token. INVALID_TOKEN – token is malformed, expired, or otherwise invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            FORBIDDEN – token missing Create.Key role, or caller not permitted to use the Admin API. PROJECT_ACCESS_DENIED – caller not mapped to the project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                missingRole:
+                  value:
+                    status: 403
+                    code: FORBIDDEN
+                    message: Token does not have the Create.Key role.
+                projectDenied:
+                  value:
+                    status: 403
+                    code: PROJECT_ACCESS_DENIED
+                    message: Caller is not allowed to create keys in the specified project.
+        '404':
+          description: Project does not exist.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                notFound:
+                  value:
+                    status: 404
+                    code: NOT_FOUND
+                    message: The specified project does not exist.
+        '409':
+          description: Key name already exists within the project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                conflict:
+                  value:
+                    status: 409
+                    code: CONFLICT
+                    message: A key named "agency-a-sender-2026" already exists in this project.
+        '429':
+          description: |
+            Too Many Requests – request-rate throttle hit (50 requests / 2 minutes per source IP). Code `RATE_LIMITED`.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            X-RateLimit-Limit:
+              description: Maximum number of requests allowed in the current window.
+              schema:
+                type: integer
+            X-RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                rateLimited:
+                  summary: Request-rate throttle hit
+                  value:
+                    status: 429
+                    code: RATE_LIMITED
+                    message: Too many requests. Please retry after the period indicated in Retry-After.
+        '500':
+          description: CFT Engine key provisioning failed or internal server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                internalError:
+                  value:
+                    status: 500
+                    code: INTERNAL_ERROR
+                    message: Failed to provision key in CFT Engine.
+  /admin/v1/keys/{keyId}:
+    get:
+      summary: Read key
+      operationId: readKey
+      tags:
+      - Keys
+      description: |
+        Returns the full details of a single non-deleted key. The returned `keyId` can be referenced in `policyConfig` when creating workflows through `POST /admin/v1/workflows`.
+
+        **Required scope:** `Read.Key` must be present in the caller's TechPass token.
+
+        **Project access:** The caller app must be mapped to the project that owns the requested key. A key in an unmapped project returns `403 PROJECT_ACCESS_DENIED`.
+
+        Include the following headers:
+
+        ```
+        Authorization: Bearer <techpass_access_token>
+        Content-Type: application/json
+        Accept: application/json
+        ```
+
+        ### Rate limits
+        50 requests per 2 minutes per source IP, shared across all Admin API endpoints. Exceeding returns `429 RATE_LIMITED` with `Retry-After`, `X-RateLimit-Limit`, and `X-RateLimit-Remaining` headers.
+      security:
+      - azureAdBearer: []
+      parameters:
+      - name: keyId
+        in: path
+        required: true
+        description: 26-character ULID of the key to read (case-insensitive).
+        schema:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{26}$
+      responses:
+        '200':
+          description: Key found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KeyResponse'
+              examples:
+                pgpSender:
+                  summary: PGP Sender (CFT-generated)
+                  value:
+                    keyId: 01KNNKD4R7H2B8X9C0V1N2M3QP
+                    projectId: 01KNNK8Z3M5T2QWERTY12345AB
+                    keyName: agency-a-sender-2026
+                    keyType: SENDER
+                    encryptionStandard: PGP
+                    keyStatus: ACTIVE
+                    publicKey: '-----BEGIN PGP PUBLIC KEY BLOCK-----
+
+                      ...
+
+                      -----END PGP PUBLIC KEY BLOCK-----'
+                    keyCreationDate: '2026-09-28'
+                    rotateBy: '2027-09-28'
+                    rotationReminder:
+                      value: 1
+                      unit: MONTH
+                    reminderDate: '2027-08-28'
+                    keyTags:
+                    - agency-a
+                    - prod
+                sliftReceiver:
+                  summary: SLIFT Receiver (user-provided)
+                  value:
+                    keyId: 01KNNKD4R7H2B8X9C0V1N2M3QT
+                    projectId: 01KNNK8Z3M5T2QWERTY12345AB
+                    keyName: agency-b-receiver
+                    keyType: RECEIVER
+                    encryptionStandard: SLIFT
+                    keyStatus: ACTIVE
+                    publicKey: '-----BEGIN CERTIFICATE-----
+
+                      ...
+
+                      -----END CERTIFICATE-----'
+                    keyCreationDate: '2026-09-28'
+                    rotateBy: '2027-06-30'
+                    rotationReminder:
+                      value: 1
+                      unit: MONTH
+                    reminderDate: '2027-05-30'
+                    keyTags: []
+                pgpSenderSignatureVerification:
+                  summary: PGP Sender Signature Verification (user-provided, inactive)
+                  value:
+                    keyId: 01KNNKD4R7H2B8X9C0V1N2M3QV
+                    projectId: 01KNNK8Z3M5T2QWERTY12345AB
+                    keyName: agency-c-sig-verify
+                    keyType: SENDER_SIGNATURE_VERIFICATION
+                    encryptionStandard: PGP
+                    keyStatus: INACTIVE
+                    publicKey: '-----BEGIN PGP PUBLIC KEY BLOCK-----
+
+                      ...
+
+                      -----END PGP PUBLIC KEY BLOCK-----'
+                    keyCreationDate: '2026-09-28'
+                    rotateBy: '2027-03-31'
+                    rotationReminder:
+                      value: 30
+                      unit: DAY
+                    reminderDate: '2027-03-01'
+                    keyTags:
+                    - agency-c
+                    - signing
+        '400':
+          description: Bad request – keyId is not a valid ULID.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                invalidUlid:
+                  value:
+                    status: 400
+                    code: BAD_REQUEST
+                    message: keyId must be a valid ULID.
+        '401':
+          description: |
+            UNAUTHORIZED – Authorization header missing, empty, or not a Bearer token. INVALID_TOKEN – token is malformed, expired, or otherwise invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            FORBIDDEN – token missing Read.Key role, or caller not permitted to use the Admin API. PROJECT_ACCESS_DENIED – key belongs to a project not mapped to the caller.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                missingRole:
+                  value:
+                    status: 403
+                    code: FORBIDDEN
+                    message: Token does not have the Read.Key role.
+                projectDenied:
+                  value:
+                    status: 403
+                    code: PROJECT_ACCESS_DENIED
+                    message: Caller is not allowed to access keys in the specified project.
+        '404':
+          description: Not found – key does not exist or has been deleted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                notFound:
+                  value:
+                    status: 404
+                    code: NOT_FOUND
+                    message: The specified key does not exist.
+        '429':
+          description: Too Many Requests – rate throttle hit (50 req / 2 min per source IP).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            X-RateLimit-Limit:
+              description: Maximum number of requests allowed in the current window.
+              schema:
+                type: integer
+            X-RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                rateLimited:
+                  value:
+                    status: 429
+                    code: RATE_LIMITED
+                    message: Too many requests. Please retry after the period indicated in Retry-After.
+        '500':
+          description: Internal server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                internalError:
+                  value:
+                    status: 500
+                    code: INTERNAL_ERROR
+                    message: Internal server error.
+  /admin/v1/workflows:
+    post:
+      summary: Create workflow
+      operationId: createWorkflow
+      tags:
+      - Workflows
+      description: |
+        Creates a new workflow under the specified project. Supports optional encryption and signing settings, and webhook subscriptions.
+
+        **Required scope:** `Create.WorkFlow` must be present in the caller's TechPass token.
+
+        **Project access:** The caller app must be mapped to the project specified in `projectId`. A mismatch returns `403 PROJECT_ACCESS_DENIED`.
+
+        Include the following headers:
+
+        ```
+        Authorization: Bearer <techpass_access_token>
+        Content-Type: application/json
+        Accept: application/json
+        ```
+
+        ### Rate limits
+        50 requests per 2 minutes per source IP, shared across all Admin API endpoints. Exceeding returns `429 RATE_LIMITED` with `Retry-After`, `X-RateLimit-Limit`, and `X-RateLimit-Remaining` headers.
+
+        **Per-project quota:** Maximum 50 workflows per project. Exceeding returns `429 QUOTA_EXCEEDED`.
+      security:
+      - azureAdBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkflowCreateRequest'
+            examples:
+              pgpEncryptDecrypt:
+                summary: PGP encrypt/decrypt workflow with webhook
+                value:
+                  projectId: 01K5BFKX53KJT01BJZZ9CH1NST
+                  workflowName: my-pgp-workflow
+                  senderApp:
+                    appId: 01KW0Z7B7CM53NXRQHWJTDZ1Y7
+                  receiverApp:
+                    appId: 01KW0Z21MHM9MFRXY68BEG2T8M
+                  workflowTags:
+                  - transfer
+                  - daily
+                  policyConfig:
+                    allowedFileExt: pgp
+                    allowedFileSize: 1024MB
+                    sensitive: 'yes'
+                    scanbypass: 'no'
+                    enableCDR: 'no'
+                    enableSFTPUniqueFiles: 'no'
+                    senderDecrypt:
+                      type: PGP
+                      keyId: 01KNNKBAVR71GBENEFP9JY0ZEX
+                    receiverEncrypt:
+                      type: PGP
+                      keyId: 01KNNKBAVR71GBENEFP9JY0ZEY
+                      format: Binary
+                  webhooks:
+                  - webhookId: 01KW8GES1NYAP99QQYTBXBETXR
+                    eventSubs:
+                    - File Received
+                    - File Ready For Download
+                  metadata:
+                    sender_agency: GovTech
+                    workflow_type: intra-agency
+                    description: PGP decrypt and encrypt workflow
+                    structured: false
+                    others: false
+                    datahive_consent: false
+              basicWorkflow:
+                summary: Basic workflow (no encryption)
+                value:
+                  projectId: 01K5BFKX53KJT01BJZZ9CH1NST
+                  workflowName: my-basic-workflow
+                  senderApp:
+                    appId: 01KW0Z7B7CM53NXRQHWJTDZ1Y7
+                  receiverApp:
+                    appId: 01KW0Z21MHM9MFRXY68BEG2T8M
+                  metadata:
+                    sender_agency: GovTech
+                    description: Basic file transfer workflow
+      responses:
+        '201':
+          description: Workflow created
+          headers:
+            Location:
+              description: URL of the newly created workflow resource.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Workflow'
+              examples:
+                pgpEncryptDecrypt:
+                  summary: PGP encrypt/decrypt workflow
+                  value:
+                    workflowId: 01KWKJ7ZN8XF7V8YW3D9WSJ84T
+                    projectId: 01K5BFKX53KJT01BJZZ9CH1NST
+                    workflowName: my-pgp-workflow
+                    workflowTags:
+                    - transfer
+                    - daily
+                    senderApp:
+                      appId: 01KW0Z7B7CM53NXRQHWJTDZ1Y7
+                    receiverApp:
+                      appId: 01KW0Z21MHM9MFRXY68BEG2T8M
+                    policyConfig:
+                      allowedFileExt: pgp
+                      allowedFileSize: 1024MB
+                      sensitive: 'yes'
+                      scanbypass: 'no'
+                      enableCDR: 'no'
+                      enableSFTPUniqueFiles: 'no'
+                      senderDecrypt:
+                        type: PGP
+                        keyId: 01KNNKBAVR71GBENEFP9JY0ZEX
+                      receiverEncrypt:
+                        type: PGP
+                        keyId: 01KNNKBAVR71GBENEFP9JY0ZEY
+                        format: Binary
+                    webhooks:
+                    - webhookId: 01KW8GES1NYAP99QQYTBXBETXR
+                      eventSubs:
+                      - File Received
+                      - File Ready For Download
+                    metadata:
+                      sender_agency: GovTech
+                      workflow_type: intra-agency
+                      receiver_agency: GovTech
+                      sensitivity_level: high
+                      structured: false
+                      others: false
+                      description: PGP decrypt and encrypt workflow
+                      datahive_consent: false
+                    createdAt: '2026-07-03T08:41:38.000000Z'
+        '400':
+          description: Bad request – validation or payload error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized – missing or invalid credentials.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Forbidden – caller not allowed to create workflows.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Conflict – workflow with same vanityId or name already exists.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Unprocessable entity – semantic validation failed (e.g. invalid app IDs, key names).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: |
+            Too Many Requests. Both limits return this same 429 status, so check the `code` field to tell them apart: `QUOTA_EXCEEDED` means the per-project workflow quota was reached (max 50), while `RATE_LIMITED` means the request-rate throttle was hit (50 requests / 2 minutes per source IP by default).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying. Present on rate-throttle (RATE_LIMITED) responses.
+              schema:
+                type: integer
+            X-RateLimit-Limit:
+              description: Maximum number of requests allowed in the current window.
+              schema:
+                type: integer
+            X-RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                quotaExceeded:
+                  summary: Per-project workflow quota reached
+                  value:
+                    status: 429
+                    code: QUOTA_EXCEEDED
+                    message: Workflow limit reached for this project (max 50).
+                rateLimited:
+                  summary: Request-rate throttle hit
+                  value:
+                    status: 429
+                    code: RATE_LIMITED
+                    message: Too many requests. Please retry after the period indicated in Retry-After.
+        '500':
+          description: Internal server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /admin/v1/workflows/{workflowId}:
+    get:
+      summary: Read workflow
+      operationId: readWorkflow
+      tags:
+      - Workflows
+      description: |
+        Returns the full details of a single non-deleted workflow. The response uses the same field names and structure as the Create Workflow API.
+
+        **Required scope:** `Read.WorkFlow` must be present in the caller's TechPass token.
+
+        **Project access:** The caller app must be mapped to the project that owns the requested workflow. A workflow in an unmapped project returns `403 PROJECT_ACCESS_DENIED`.
+
+        Include the following headers:
+
+        ```
+        Authorization: Bearer <techpass_access_token>
+        Content-Type: application/json
+        Accept: application/json
+        ```
+
+        ### Rate limits
+        50 requests per 2 minutes per source IP, shared across all Admin API endpoints. Exceeding returns `429 RATE_LIMITED` with `Retry-After`, `X-RateLimit-Limit`, and `X-RateLimit-Remaining` headers.
+      security:
+      - azureAdBearer: []
+      parameters:
+      - name: workflowId
+        in: path
+        required: true
+        description: ULID of the workflow to read (26-char Crockford Base32 uppercase string).
+        schema:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          minLength: 26
+          maxLength: 26
+      responses:
+        '200':
+          description: Workflow found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowResponse'
+              examples:
+                pgpWorkflow:
+                  summary: PGP encrypt/decrypt workflow with webhook
+                  value:
+                    workflowId: 01KWKJ7ZN8XF7V8YW3D9WSJ84T
+                    projectId: 01K5BFKX53KJT01BJZZ9CH1NST
+                    workflowName: wf-tc3-pgp-enc-dec
+                    vanityId: null
+                    status: Active
+                    senderApp:
+                      appId: 01KW0Z7B7CM53NXRQHWJTDZ1Y7
+                    receiverApp:
+                      appId: 01KW0Z21MHM9MFRXY68BEG2T8M
+                    workflowTags:
+                    - transfer
+                    - daily
+                    policyConfig:
+                      allowedFileExt: pgp
+                      allowedFileSize: 1024MB
+                      sensitive: 'yes'
+                      scanbypass: 'no'
+                      enableCDR: 'no'
+                      enableSFTPUniqueFiles: 'no'
+                      senderDecrypt:
+                        type: PGP
+                        keyId: 01KNNKBAVR71GBENEFP9JY0ZEX
+                      receiverEncrypt:
+                        type: PGP
+                        keyId: 01KNNKBAVR71GBENEFP9JY0ZEY
+                        format: Binary
+                    webhooks:
+                    - webhookId: 01KW8GES1NYAP99QQYTBXBETXR
+                      eventSubs:
+                      - File Received
+                      - File Ready For Download
+                    metadata:
+                      sender_agency: GovTech
+                      workflow_type: intra-agency
+                      receiver_agency: GovTech
+                      sensitivity_level: high
+                      structured: false
+                      structured_data_types: null
+                      others: false
+                      others_data_types: null
+                      description: PGP decrypt and encrypt workflow
+                      datahive_consent: false
+                    remarks: null
+                    createdAt: '2026-07-03T08:41:38.000000Z'
+                    createdBy: admin-api:01KW0Z7B7CM53NXRQHWJTDZ1Y7
+        '400':
+          description: Bad request – workflowId is not a valid ULID.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                invalidUlid:
+                  value:
+                    status: 400
+                    code: BAD_REQUEST
+                    message: workflowId must be a valid ULID.
+        '401':
+          description: Unauthorized – missing or invalid TechPass token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Forbidden – missing role or project access denied.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                missingRole:
+                  value:
+                    status: 403
+                    code: FORBIDDEN
+                    message: Token does not have the Read.WorkFlow role.
+                projectDenied:
+                  value:
+                    status: 403
+                    code: PROJECT_ACCESS_DENIED
+                    message: Caller is not allowed to access workflows in project 01K5BFKX53KJT01BJZZ9CH1NST.
+        '404':
+          description: Not found – workflow does not exist or has been deleted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                notFound:
+                  value:
+                    status: 404
+                    code: NOT_FOUND
+                    message: Workflow 01KWKJ7ZN8XF7V8YW3D9WSJ84T does not exist.
+        '429':
+          description: |
+            Too Many Requests – rate throttle hit (50 requests / 2 minutes per source IP).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            X-RateLimit-Limit:
+              description: Maximum number of requests allowed in the current window.
+              schema:
+                type: integer
+            X-RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                rateLimited:
+                  value:
+                    status: 429
+                    code: RATE_LIMITED
+                    message: Too many requests. Please retry after the period indicated in Retry-After.
+        '500':
+          description: Internal server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /admin/v1/webhooks:
+    post:
+      summary: Create webhook
+      operationId: createWebhook
+      tags:
+      - Webhooks
+      description: |
+        Registers a new webhook under the specified project. The returned `webhookId` is referenced in `POST /admin/v1/workflows` to attach the webhook to a workflow.
+
+        **Required scope:** `Create.Webhook` must be present in the caller's TechPass token.
+
+        **Project access:** The caller app must be mapped to the project specified in `projectId`. A mismatch returns `403 PROJECT_ACCESS_DENIED`.
+
+        Include the following headers:
+
+        ```
+        Authorization: Bearer <techpass_access_token>
+        Content-Type: application/json
+        Accept: application/json
+        ```
+
+        ### Webhook signature
+        CFT generates an `x-cft-signature` header on each webhook delivery using HMAC-SHA256. The `webhookPassword` is the HMAC key and the request payload is the digest input. Recipients should verify this signature to authenticate webhook calls.
+
+        ### Rate limits
+        50 requests per 2 minutes per source IP, shared across all Admin API endpoints. Exceeding returns `429 RATE_LIMITED` with `Retry-After`, `X-RateLimit-Limit`, and `X-RateLimit-Remaining` headers.
+      security:
+      - azureAdBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebhookCreateRequest'
+            examples:
+              internetWebhook:
+                summary: Internet webhook
+                value:
+                  projectId: 01KNNK8Z3M5T2QWERTY12345AB
+                  webhookName: agency-a-status-webhook
+                  webhookEndpoint: https://api.agency-a.gov.sg/cft/webhook
+                  webhookPassword: <your_webhook_password>
+                  zone: Internet
+              intranetWebhook:
+                summary: Intranet webhook
+                value:
+                  projectId: 01KNNK8Z3M5T2QWERTY12345AB
+                  webhookName: agency-b-intranet-webhook
+                  webhookEndpoint: https://internal.agency-b.gov.sg/cft/webhook
+                  webhookPassword: <your_webhook_password>
+                  zone: Intranet
+      responses:
+        '201':
+          description: Webhook created
+          headers:
+            Location:
+              description: URL of the newly created webhook resource.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Webhook'
+              examples:
+                internetWebhook:
+                  summary: Internet webhook
+                  value:
+                    webhookId: 01KNNKF7T2W9Y4Z6A8B0C1D2E3
+                    projectId: 01KNNK8Z3M5T2QWERTY12345AB
+                    webhookName: agency-a-status-webhook
+                    webhookEndpoint: https://api.agency-a.gov.sg/cft/webhook
+                    zone: Internet
+                    webhookStatus: ACTIVE
+                    createdAt: '2026-09-28T09:57:10Z'
+                intranetWebhook:
+                  summary: Intranet webhook
+                  value:
+                    webhookId: 01KNNKF7T2W9Y4Z6A8B0C1D2E4
+                    projectId: 01KNNK8Z3M5T2QWERTY12345AB
+                    webhookName: agency-b-intranet-webhook
+                    webhookEndpoint: https://internal.agency-b.gov.sg/cft/webhook
+                    zone: Intranet
+                    webhookStatus: ACTIVE
+                    createdAt: '2026-09-28T10:02:44Z'
+        '400':
+          description: |
+            Missing mandatory fields, invalid zone value, webhookEndpoint is not a valid HTTPS URL or exceeds 200 characters, webhookName has disallowed characters or is outside 1-100 characters, or webhookPassword outside 8-50 characters.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                missingField:
+                  summary: Missing required field
+                  value:
+                    status: 400
+                    code: VALIDATION_ERROR
+                    message: Invalid request. Please check that you've entered the right details.
+                    details:
+                    - field: webhookEndpoint
+                      issue: This field is required.
+                passwordTooShort:
+                  summary: Password too short
+                  value:
+                    status: 400
+                    code: VALIDATION_ERROR
+                    message: Invalid request. Please check that you've entered the right details.
+                    details:
+                    - field: webhookPassword
+                      issue: Must be between 8 and 50 characters.
+        '401':
+          description: |
+            UNAUTHORIZED – Authorization header missing, empty, or not a Bearer token. INVALID_TOKEN – token is malformed, expired, or otherwise invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            FORBIDDEN – token missing Create.Webhook role, or caller not permitted to use the Admin API. PROJECT_ACCESS_DENIED – caller not mapped to the project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                missingRole:
+                  value:
+                    status: 403
+                    code: FORBIDDEN
+                    message: Token does not have the Create.Webhook role.
+                projectDenied:
+                  value:
+                    status: 403
+                    code: PROJECT_ACCESS_DENIED
+                    message: Caller is not allowed to create webhooks in the specified project.
+        '404':
+          description: Project does not exist.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                notFound:
+                  value:
+                    status: 404
+                    code: NOT_FOUND
+                    message: The specified project does not exist.
+        '409':
+          description: Webhook name already exists within the project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                conflict:
+                  value:
+                    status: 409
+                    code: CONFLICT
+                    message: A webhook named "agency-a-status-webhook" already exists in this project.
+        '429':
+          description: |
+            Too Many Requests – request-rate throttle hit (50 requests / 2 minutes per source IP). Code `RATE_LIMITED`.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            X-RateLimit-Limit:
+              description: Maximum number of requests allowed in the current window.
+              schema:
+                type: integer
+            X-RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                rateLimited:
+                  summary: Request-rate throttle hit
+                  value:
+                    status: 429
+                    code: RATE_LIMITED
+                    message: Too many requests. Please retry after the period indicated in Retry-After.
+        '500':
+          description: Internal server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                internalError:
+                  value:
+                    status: 500
+                    code: INTERNAL_ERROR
+                    message: Internal server error.
+  /admin/v1/webhooks/{webhookId}:
+    get:
+      summary: Read webhook
+      operationId: readWebhook
+      tags:
+      - Webhooks
+      description: |
+        Returns the full details of a single non-deleted webhook. The webhook password is a write-only field stored at creation and is never returned.
+
+        **Required scope:** `Read.Webhook` must be present in the caller's TechPass token.
+
+        **Project access:** The caller app must be mapped to the project that owns the requested webhook. A webhook in an unmapped project returns `403 PROJECT_ACCESS_DENIED`.
+
+        Include the following headers:
+
+        ```
+        Authorization: Bearer <techpass_access_token>
+        Content-Type: application/json
+        Accept: application/json
+        ```
+
+        ### Rate limits
+        50 requests per 2 minutes per source IP, shared across all Admin API endpoints. Exceeding returns `429 RATE_LIMITED` with `Retry-After`, `X-RateLimit-Limit`, and `X-RateLimit-Remaining` headers.
+      security:
+      - azureAdBearer: []
+      parameters:
+      - name: webhookId
+        in: path
+        required: true
+        description: 26-character ULID of the webhook to read (case-insensitive).
+        schema:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{26}$
+      responses:
+        '200':
+          description: Webhook found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookReadResponse'
+              examples:
+                internetWebhook:
+                  summary: Internet webhook
+                  value:
+                    webhookId: 01KNNKF7T2W9Y4Z6A8B0C1D2E3
+                    projectId: 01KNNK8Z3M5T2QWERTY12345AB
+                    webhookName: agency-a-status-webhook
+                    webhookEndpoint: https://api.agency-a.gov.sg/cft/webhook
+                    zone: Internet
+                    webhookStatus: ACTIVE
+                    createdAt: '2026-09-28T09:57:10Z'
+                intranetWebhook:
+                  summary: Intranet webhook (inactive)
+                  value:
+                    webhookId: 01KNNKF7T2W9Y4Z6A8B0C1D2E4
+                    projectId: 01KNNK8Z3M5T2QWERTY12345AB
+                    webhookName: agency-b-intranet-webhook
+                    webhookEndpoint: https://internal.agency-b.gov.sg/cft/webhook
+                    zone: Intranet
+                    webhookStatus: INACTIVE
+                    createdAt: '2026-09-28T10:02:44Z'
+        '400':
+          description: |
+            VALIDATION_ERROR – webhookId is not a valid ULID.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                invalidUlid:
+                  value:
+                    status: 400
+                    code: VALIDATION_ERROR
+                    message: webhookId must be a valid ULID.
+                    details:
+                    - field: webhookId
+                      issue: Must be a 26-character ULID.
+        '401':
+          description: |
+            UNAUTHORIZED – Authorization header missing, empty, or not a Bearer token. INVALID_TOKEN – token is malformed, expired, or otherwise invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            FORBIDDEN – token missing Read.Webhook role, or caller not permitted to use the Admin API. PROJECT_ACCESS_DENIED – webhook belongs to a project not mapped to the caller.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                missingRole:
+                  value:
+                    status: 403
+                    code: FORBIDDEN
+                    message: Token does not have the Read.Webhook role.
+                projectDenied:
+                  value:
+                    status: 403
+                    code: PROJECT_ACCESS_DENIED
+                    message: Caller is not allowed to access webhooks in the specified project.
+        '404':
+          description: Not found – webhook does not exist or has been deleted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                notFound:
+                  value:
+                    status: 404
+                    code: NOT_FOUND
+                    message: The specified webhook does not exist.
+        '429':
+          description: |
+            Too Many Requests – rate throttle hit (50 req / 2 min per source IP). Code `RATE_LIMITED`.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            X-RateLimit-Limit:
+              description: Maximum number of requests allowed in the current window.
+              schema:
+                type: integer
+            X-RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                rateLimited:
+                  value:
+                    status: 429
+                    code: RATE_LIMITED
+                    message: Too many requests. Please retry after the period indicated in Retry-After.
+        '500':
+          description: Internal server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                internalError:
+                  value:
+                    status: 500
+                    code: INTERNAL_ERROR
+                    message: Internal server error.
+components:
+  securitySchemes:
+    azureAdBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        TechPass app token (machine-to-machine). The token must include one or
+        more of the following roles depending on the endpoint:
+
+        - `Create.App` – POST /admin/v1/applications
+        - `Read.App` – GET /admin/v1/applications/{applicationId}
+        - `Create.Key` – POST /admin/v1/keys
+        - `Read.Key` – GET /admin/v1/keys/{keyId}
+        - `Create.WorkFlow` – POST /admin/v1/workflows
+        - `Read.WorkFlow` – GET /admin/v1/workflows/{workflowId}
+        - `Create.Webhook` – POST /admin/v1/webhooks
+        - `Read.Webhook` – GET /admin/v1/webhooks/{webhookId}
+
+        The caller app must also be mapped to the target project. Send these
+        headers on every request:
+
+        ```
+        Authorization: Bearer <techpass_access_token>
+        Content-Type: application/json
+        Accept: application/json
+        ```
+  schemas:
+    ErrorResponse:
+      type: object
+      description: Standard error response returned by all endpoints.
+      required:
+      - status
+      - code
+      - message
+      properties:
+        status:
+          type: integer
+          format: int32
+          description: HTTP status code.
+        code:
+          type: string
+          description: Application-specific error code.
+        message:
+          type: string
+          description: Human-readable error message.
+        details:
+          type: array
+          description: Optional list of field-level or semantic errors.
+          items:
+            type: object
+            properties:
+              field:
+                type: string
+                description: Name or JSON pointer of the invalid field.
+              issue:
+                type: string
+                description: Description of the validation or business rule failure.
+    AppCreateRequest:
+      type: object
+      required:
+      - projectId
+      - appName
+      - appZone
+      - appType
+      properties:
+        projectId:
+          type: string
+          description: The ID of the project this application belongs to.
+        appName:
+          type: string
+          description: Application name.
+        appZone:
+          type: string
+          description: Zone the application belongs to.
+          enum:
+          - Internet
+          - Intranet
+        appType:
+          type: string
+          description: Type of the application.
+          enum:
+          - HTTPS Client
+          - SFTP Client
+          - SFTP Server
+        httpsspa:
+          type: boolean
+          description: |
+            Whether this is a Single-Page Application (HTTPS only). When true, the SPA flag is enabled.
+        sftpClientAuth:
+          type: string
+          description: |
+            SFTP Client authentication method. Required when appType is "SFTP Client".
+          enum:
+          - SSH Key ONLY
+          - SSH Key AND Password
+        sftpClientSSH:
+          type: string
+          description: |
+            SFTP Client SSH public key. Required when appType is "SFTP Client" (both SSH Key ONLY and SSH Key AND Password).
+        sftpClientSSHBackup:
+          type: string
+          description: |
+            SFTP Client backup SSH public key (optional, both auth methods).
+        sftpServerHostname:
+          type: string
+          description: |
+            SFTP Server hostname and port (e.g. "sftp.example.com:22"). Required when appType is "SFTP Server".
+        sftpServerAuth:
+          type: string
+          description: |
+            SFTP Server authentication method. Required when appType is "SFTP Server".
+          enum:
+          - SSH Key ONLY
+          - SSH Key AND Password
+        sftpServerUser:
+          type: string
+          description: |
+            SFTP Server username. Required when appType is "SFTP Server".
+        sftpServerPass:
+          type: string
+          description: |
+            SFTP Server password. Required when appType is "SFTP Server" and sftpSAuth is "SSH Key AND Password".
+      allOf:
+      - if:
+          properties:
+            appType:
+              const: SFTP Client
+          required:
+          - appType
+        then:
+          required:
+          - sftpClientAuth
+          - sftpClientSSH
+      - if:
+          properties:
+            appType:
+              const: SFTP Server
+          required:
+          - appType
+        then:
+          required:
+          - sftpServerHostname
+          - sftpServerAuth
+          - sftpServerUser
+      - if:
+          properties:
+            appType:
+              const: SFTP Server
+            sftpServerAuth:
+              const: SSH Key AND Password
+          required:
+          - appType
+          - sftpServerAuth
+        then:
+          required:
+          - sftpServerPass
+    App:
+      type: object
+      description: Application creation (201) response. Every app type returns the base fields below (clientId, projectId, appName, appZone, appType, createdAt). One type-specific secret is also returned,
+        but only when the CFT Engine successfully issues it — if provisioning returns no credential, the 201 contains the base fields alone.
+      required:
+      - clientId
+      - projectId
+      - appName
+      - appZone
+      - appType
+      - createdAt
+      properties:
+        clientId:
+          type: string
+          description: System-generated application identifier (ULID). Returned for every app type — this is the created application's id.
+          examples:
+          - 01KNNKBAVR71GBENEFP9JY0ZEX
+        projectId:
+          type: string
+          description: ID of the project this application belongs to.
+        appName:
+          type: string
+          description: Application name.
+        appZone:
+          type: string
+          description: Zone the application belongs to.
+          enum:
+          - Internet
+          - Intranet
+        appType:
+          type: string
+          description: Type of the application.
+          enum:
+          - HTTPS Client
+          - SFTP Client
+          - SFTP Server
+        createdAt:
+          type: string
+          format: date-time
+          description: Timestamp when the application was created.
+        httpsspa:
+          type: boolean
+          description: Whether this HTTPS Client is a Single-Page Application. Present only when appType is "HTTPS Client". Defaults to false.
+        clientSecret:
+          type: string
+          description: HTTPS Client secret. Present only when appType is "HTTPS Client" and the engine issued a credential. Returned once at creation only; use the regenerate endpoint to issue a new one.
+        cftSftpServerHostname:
+          type: string
+          description: 'CFT SFTP server hostname the client connects to. Present when appType is "SFTP Client". Resolved from appZone + sftpClientAuth: the "-pw" variant is used for "SSH Key AND Password",
+            and the "__iz" (Intranet) variant for the Intranet zone.'
+          examples:
+          - sftp.cft.stack.gov.sg
+        sftpClientUsername:
+          type: string
+          description: SFTP username for connecting. Present when appType is "SFTP Client". Equal to the application id (clientID).
+        sftpClientPassword:
+          type: string
+          description: SFTP Client password generated by the server. Present only when appType is "SFTP Client" and sftpClientAuth is "SSH Key AND Password". Returned once at creation only; use regenerate
+            to issue a new one.
+        sshUserPublicKey:
+          type: string
+          description: SSH user public key generated by the server. Present when appType is "SFTP Server" and the keypair was provisioned successfully.
+    ApplicationResponse:
+      type: object
+      description: |
+        Response shape varies by appType. Fields not applicable to the application type, or with no value, are omitted entirely.
+      properties:
+        clientId:
+          type: string
+          description: System-generated application identifier (ULID).
+        projectId:
+          type: string
+          description: Owning project ULID.
+        appName:
+          type: string
+        appZone:
+          type: string
+          enum:
+          - Internet
+          - Intranet
+        appType:
+          type: string
+          enum:
+          - HTTPS Client
+          - SFTP Client
+          - SFTP Server
+        createdAt:
+          type: string
+          format: date-time
+        httpsspa:
+          type: boolean
+          description: Whether this is a Single-Page Application (HTTPS Client only).
+        clientSecretRegistrationDate:
+          type: string
+          format: date
+          description: HTTPS Client only. Date the client credentials were registered (YYYY-MM-DD).
+        clientSecretAge:
+          type: string
+          description: HTTPS Client only. Human-readable age of the secret since registration.
+        cftSftpServerHostname:
+          type: string
+          description: SFTP Client only. CFT SFTP server hostname the client connects to, based on auth method and zone.
+        sftpClientUsername:
+          type: string
+          description: SFTP Client only. SFTP login username (same as clientId).
+        sftpClientAuth:
+          type: string
+          enum:
+          - SSH Key ONLY
+          - SSH Key AND Password
+          description: SFTP Client only.
+        sftpClientSSH:
+          type: string
+          description: SFTP Client only. Client SSH public key (OpenSSH format).
+        sftpClientSSHBackup:
+          type: string
+          description: SFTP Client only. Backup SSH public key; omitted when not set.
+        sftpServerHostname:
+          type: string
+          description: SFTP Server only. Target server address in hostname:port format.
+        sftpServerAuth:
+          type: string
+          enum:
+          - SSH Key ONLY
+          - SSH Key AND Password
+          description: SFTP Server only.
+        sftpServerUser:
+          type: string
+          description: SFTP Server only. Username used to connect to the server.
+        sshUserPublicKey:
+          type: string
+          description: SFTP Server only. CFT-generated SSH public key the server should trust.
+        sshPublicKeyRegistrationDate:
+          type: string
+          format: date
+          description: SFTP Server only. Date the public key was registered and provided to user (YYYY-MM-DD).
+        sshPublicKeyAge:
+          type: string
+          description: SFTP Server only. Human-readable age of the key since registration.
+    RotationReminder:
+      type: object
+      description: |
+        Mandatory. How long before rotateBy the rotation reminder is sent. The resulting reminder date must be after keyCreationDate and before rotateBy.
+      required:
+      - value
+      - unit
+      properties:
+        value:
+          type: integer
+          minimum: 1
+          examples:
+          - 1
+        unit:
+          type: string
+          enum:
+          - MONTH
+          - WEEK
+          - DAY
+          description: Reminder unit. Matches the portal (month(s), week(s), day(s)).
+    KeyCreateRequest:
+      type: object
+      required:
+      - projectId
+      - keyName
+      - keyType
+      - encryptionStandard
+      - rotationReminder
+      properties:
+        projectId:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: 26-character ULID of a project mapped to the caller app.
+        keyName:
+          type: string
+          description: |
+            Human-readable key name. Allowed characters: letters, digits, spaces, _ - . / ( ). Must be unique among non-deleted keys within the project (case-sensitive).
+          minLength: 1
+          maxLength: 100
+          pattern: ^[a-zA-Z0-9 _\-\.\/()]+$
+        keyType:
+          type: string
+          description: Key purpose.
+          enum:
+          - SENDER
+          - RECEIVER
+          - SENDER_SIGNATURE_VERIFICATION
+          - RECEIVER_FILE_SIGNING
+        encryptionStandard:
+          type: string
+          description: |
+            Encryption standard. SLIFT is allowed only for SENDER and RECEIVER.
+          enum:
+          - PGP
+          - SLIFT
+        publicKey:
+          type: string
+          description: |
+            Required for RECEIVER and SENDER_SIGNATURE_VERIFICATION; not allowed for SENDER and RECEIVER_FILE_SIGNING (CFT generates the key pair). Must be an ASCII-armored PGP public key block (PGP) or a PEM-encoded certificate (SLIFT).
+          pattern: ^-----BEGIN PGP PUBLIC KEY BLOCK-----(.|\n)+?-----END PGP PUBLIC KEY BLOCK-----$|^-----BEGIN CERTIFICATE-----(.|\n)+?-----END CERTIFICATE-----$
+        rotateBy:
+          type: string
+          format: date
+          description: |
+            Required for RECEIVER and SENDER_SIGNATURE_VERIFICATION; YYYY-MM-DD, must be after keyCreationDate (a future date). Not allowed for SENDER and RECEIVER_FILE_SIGNING (server sets keyCreationDate + 1 year).
+          examples:
+          - '2027-06-30'
+        rotationReminder:
+          $ref: '#/components/schemas/RotationReminder'
+        keyTags:
+          type: array
+          description: Optional tags. New tags are created; existing tags are reused.
+          items:
+            type: string
+            maxLength: 100
+      allOf:
+      - if:
+          properties:
+            keyType:
+              enum:
+              - SENDER
+              - RECEIVER_FILE_SIGNING
+          required:
+          - keyType
+        then:
+          properties:
+            publicKey:
+              not: {}
+            rotateBy:
+              not: {}
+          description: |
+            CFT-generated keys: publicKey and rotateBy are not accepted.
+      - if:
+          properties:
+            keyType:
+              enum:
+              - RECEIVER
+              - SENDER_SIGNATURE_VERIFICATION
+          required:
+          - keyType
+        then:
+          required:
+          - publicKey
+          - rotateBy
+          description: |
+            User-provided keys: publicKey and rotateBy are required.
+      - if:
+          properties:
+            keyType:
+              enum:
+              - SENDER_SIGNATURE_VERIFICATION
+              - RECEIVER_FILE_SIGNING
+          required:
+          - keyType
+        then:
+          properties:
+            encryptionStandard:
+              const: PGP
+          description: |
+            Signing / signature verification keys support PGP only; SLIFT is not applicable.
+    Key:
+      type: object
+      description: Persisted key resource returned after creation.
+      required:
+      - keyId
+      - projectId
+      - keyName
+      - keyType
+      - encryptionStandard
+      - keyStatus
+      - publicKey
+      - keyCreationDate
+      - rotateBy
+      - rotationReminder
+      - reminderDate
+      - keyTags
+      properties:
+        keyId:
+          type: string
+          description: |
+            System-generated key identifier (ULID). Referenced as `keyId` in `POST /admin/v1/workflows` policyConfig.
+        projectId:
+          type: string
+          description: ID of the project this key belongs to.
+        keyName:
+          type: string
+        keyType:
+          type: string
+          enum:
+          - SENDER
+          - RECEIVER
+          - SENDER_SIGNATURE_VERIFICATION
+          - RECEIVER_FILE_SIGNING
+        encryptionStandard:
+          type: string
+          enum:
+          - PGP
+          - SLIFT
+        keyStatus:
+          type: string
+          enum:
+          - ACTIVE
+          - INACTIVE
+          description: |
+            Status of the key. Newly created keys are always ACTIVE. Only ACTIVE keys can be attached to workflows.
+        publicKey:
+          type: string
+          description: |
+            SENDER / RECEIVER_FILE_SIGNING: the CFT-generated public key to share with the counterparty. RECEIVER / SENDER_SIGNATURE_VERIFICATION: the stored user-provided public key.
+        keyCreationDate:
+          type: string
+          format: date
+          description: Server time at key creation (UTC).
+        rotateBy:
+          type: string
+          format: date
+          description: YYYY-MM-DD. CFT-generated keys - keyCreationDate + 1 year; user-provided keys - the date provided.
+        rotationReminder:
+          $ref: '#/components/schemas/RotationReminder'
+        reminderDate:
+          type: string
+          format: date
+          description: YYYY-MM-DD. Computed as rotateBy minus rotationReminder.
+        keyTags:
+          type: array
+          description: Empty array when no tags were provided.
+          items:
+            type: string
+    KeyResponse:
+      type: object
+      description: |
+        Key resource returned by GET /admin/v1/keys/{keyId}. Same shape as Key but uses inline property definitions instead of $ref so the Read Key spec is self-contained.
+      required:
+      - keyId
+      - projectId
+      - keyName
+      - keyType
+      - encryptionStandard
+      - keyStatus
+      - publicKey
+      - keyCreationDate
+      - rotateBy
+      - rotationReminder
+      - reminderDate
+      - keyTags
+      properties:
+        keyId:
+          type: string
+          description: |
+            System-generated key identifier (ULID). Referenced as `keyId` in `POST /admin/v1/workflows` policyConfig.
+        projectId:
+          type: string
+          description: Owning project ULID.
+        keyName:
+          type: string
+        keyType:
+          type: string
+          enum:
+          - SENDER
+          - RECEIVER
+          - SENDER_SIGNATURE_VERIFICATION
+          - RECEIVER_FILE_SIGNING
+        encryptionStandard:
+          type: string
+          enum:
+          - PGP
+          - SLIFT
+        keyStatus:
+          type: string
+          enum:
+          - ACTIVE
+          - INACTIVE
+          description: Only ACTIVE keys can be attached to workflows.
+        publicKey:
+          type: string
+          description: |
+            SENDER / RECEIVER_FILE_SIGNING: the CFT-generated public key to share with the counterparty. RECEIVER / SENDER_SIGNATURE_VERIFICATION: the stored user-provided public key.
+        keyCreationDate:
+          type: string
+          format: date
+          description: Server time at key creation (UTC).
+        rotateBy:
+          type: string
+          format: date
+          description: YYYY-MM-DD. Advisory rotation date; the key remains functional after it.
+        rotationReminder:
+          $ref: '#/components/schemas/RotationReminder'
+        reminderDate:
+          type: string
+          format: date
+          description: YYYY-MM-DD. Date the rotation reminder is sent.
+        keyTags:
+          type: array
+          description: Empty array when the key has no tags.
+          items:
+            type: string
+    WorkflowWebhookRequest:
+      type: object
+      description: |
+        Webhook input accepted by the admin API. The controller resolves the webhook metadata from Portal by webhookId and normalizes eventSubs into the stored workflow webhook format.
+      required:
+      - webhookId
+      - eventSubs
+      properties:
+        webhookId:
+          type: string
+          description: ID of the webhook.
+        eventSubs:
+          type: array
+          description: Human-readable event names subscribed by this webhook.
+          items:
+            type: string
+            enum:
+            - File Received
+            - File Decrypt Failure
+            - File Not Clean
+            - File CDR Failure
+            - File Encrypt Failure
+            - File Ready For Download
+            - Sanitised File Ready For Download
+            - File Bypass Failed
+            - File Signature Verification Failure
+            - File Signing Failure
+    WorkflowWebhookStored:
+      type: object
+      description: |
+        Existing Portal workflow webhook shape used in persisted workflow JSON and by the workflow edit page.
+      properties:
+        webhook_id:
+          type: string
+          description: Portal webhook ULID.
+        display_name:
+          type: string
+          description: Display name of the webhook.
+        webhookEndpoint:
+          type: string
+          description: Resolved webhook endpoint URL.
+        signatureToken:
+          type: string
+          description: Signature token stored with the webhook, when available.
+        zone:
+          type: string
+          description: Webhook zone.
+        eventsSubscription:
+          type: array
+          description: |
+            Internal event keys persisted by the existing Portal workflow UI.
+          items:
+            type: string
+            enum:
+            - FileNotClean
+            - FileReceived
+            - FileReadyForDownload
+            - FileDecryptFailure
+            - FileEncryptFailure
+            - SanitisedFileReadyForDownload
+            - FileCDRFailure
+            - FileBypassFailed
+            - FileSignatureVerificationFailure
+            - FileSigningFailure
+    WorkflowMetadata:
+      type: object
+      description: |
+        Workflow metadata section. Required when the workflow_metadata_enabled feature flag is active in the environment. Applies to all workflow types: HTTP API, HTTP SPA (sender only), and SFTP.
+      required:
+      - sender_agency
+      - workflow_type
+      - description
+      properties:
+        sender_agency:
+          type: string
+          description: |
+            Sending agency name. Must match one of the recognised agency options (e.g. GovTech, CPF, HDB, ICA, IRAS, MOM). Min 3 characters.
+          minLength: 3
+        workflow_type:
+          type: string
+          description: Whether the workflow crosses agency boundaries.
+          enum:
+          - intra-agency
+          - inter-agency
+          default: intra-agency
+        receiver_agency:
+          type: string
+          description: |
+            Receiving agency name. Required when workflow_type is inter-agency. Must differ from sender_agency. For intra-agency, the API stores sender_agency as the receiver_agency automatically.
+          minLength: 3
+        sensitivity_level:
+          type: string
+          description: |
+            Derived from the workflow's policyConfig.sensitive flag. Set to "high" when the workflow is marked as Sensitive-High data; "low" otherwise. Computed server-side — clients may omit or pass the correct value for documentation purposes.
+          enum:
+          - low
+          - high
+          default: low
+        structured:
+          type: boolean
+          description: Whether the workflow transfers structured data.
+          default: false
+        structured_data_types:
+          type:
+          - string
+          - 'null'
+          description: |
+            Comma-separated list of structured data sub-types selected (e.g. "csv,json"). Null when structured is false.
+          examples:
+          - csv,json
+        others:
+          type: boolean
+          description: Whether the workflow transfers unstructured / other data types.
+          default: false
+        others_data_types:
+          type:
+          - string
+          - 'null'
+          description: |
+            Free-text description of other file types transferred. Null when others is false.
+        description:
+          type: string
+          description: |
+            Business context and details about the data shared through this workflow. Maps to the "Business context" textarea in the portal.
+          minLength: 1
+        datahive_consent:
+          type: boolean
+          description: |
+            Acknowledgement that metadata relating to datasets exchanged through this workflow may be shared on DataHive. Optional field — not mandatory even when workflow_type is inter-agency or structured is true.
+          default: false
+      allOf:
+      - if:
+          properties:
+            workflow_type:
+              const: inter-agency
+          required:
+          - workflow_type
+        then:
+          required:
+          - receiver_agency
+          description: |
+            receiver_agency is required when workflow_type is inter-agency.
+    WorkflowCreateRequest:
+      type: object
+      required:
+      - projectId
+      - workflowName
+      - senderApp
+      - receiverApp
+      properties:
+        projectId:
+          type: string
+          description: The ID of the project this workflow belongs to.
+        workflowName:
+          type: string
+          description: Human-readable workflow name.
+        vanityId:
+          type: string
+          description: |
+            Optional custom workflow identifier. Must be 8-24 characters, alphanumeric and hyphens only (a-z, A-Z, 0-9, -).
+          minLength: 8
+          maxLength: 24
+          pattern: ^[a-zA-Z0-9-]+$
+        workflowTags:
+          type: array
+          description: Optional tags associated with the workflow.
+          items:
+            type: string
+        senderApp:
+          type: object
+          required:
+          - appId
+          properties:
+            appId:
+              type: string
+              description: 'Sender application ID. This is the `clientId` returned by `POST /admin/v1/applications` when the application was created. Accepted application types: HTTP API, HTTP SPA, SFTP. HTTP
+                SPA can only be used as sender, not as receiver.'
+              examples:
+              - 01KNNKBAVR71GBENEFP9JY0ZEX
+        receiverApp:
+          type: object
+          required:
+          - appId
+          properties:
+            appId:
+              type: string
+              description: 'Receiver application ID. This is the `clientId` returned by `POST /admin/v1/applications` when the application was created. Accepted application types: HTTP API, SFTP. HTTP SPA
+                is not permitted as receiver.'
+              examples:
+              - 01KNNKBAVR71GBENEFP9JY0ZEY
+        policyConfig:
+          type: object
+          description: Policy configuration for files, scanning, encryption, and archival.
+          properties:
+            allowedFileExt:
+              type: string
+              description: Comma-separated list of allowed file extensions (e.g. "pdf,csv,docx").
+            allowedFileSize:
+              type: string
+              description: |
+                Max file size in MB (e.g. "50MB", "500MB", "1024MB"). The effective ceiling depends on the sender application type: HTTP SPA (Internet zone) -> 50 MB; HTTP SPA (Intranet zone) -> 500 MB; HTTP API / SFTP -> 1024 MB. Values exceeding the sender's ceiling are rejected.
+            sensitive:
+              type: string
+              description: Whether workflow handles sensitive-high data transfers.
+              enum:
+              - "yes"
+              - "no"
+            scanbypass:
+              type: string
+              description: Whether to enable scan bypass (without scanning).
+              enum:
+              - "yes"
+              - "no"
+            senderDecrypt:
+              type: object
+              description: Optional sender decryption configuration. Required when sensitive=yes and scanbypass=no.
+              required:
+              - type
+              - keyId
+              properties:
+                type:
+                  type: string
+                  description: Decryption type.
+                  enum:
+                  - PGP
+                  - SLIFT
+                keyId:
+                  type: string
+                  description: Sender decryption key name.
+            receiverEncrypt:
+              type: object
+              description: Optional receiver encryption configuration. Required when sensitive=yes and scanbypass=no.
+              required:
+              - type
+              - keyId
+              properties:
+                type:
+                  type: string
+                  description: Encryption type.
+                  enum:
+                  - PGP
+                  - SLIFT
+                keyId:
+                  type: string
+                  description: Receiver encryption key name.
+                format:
+                  type: string
+                  description: Optional encryption format (for example, Binary, Armored). Applicable only for PGP.
+            senderSignVerify:
+              type: object
+              description: Sender signature verification + sender file decryption configuration. Only available when senderDecrypt.type is PGP; not applicable for SLIFT.
+              required:
+              - type
+              - keyId
+              properties:
+                type:
+                  type: string
+                  description: Signature verification type.
+                  enum:
+                  - PGP
+                keyId:
+                  type: string
+                  description: Sender signature verification key name.
+            receiverFileSign:
+              type: object
+              description: Receiver file signing + receiver file encryption configuration. Only available when receiverEncrypt.type is PGP; not applicable for SLIFT.
+              required:
+              - type
+              - keyId
+              properties:
+                type:
+                  type: string
+                  description: Receiver signing type.
+                  enum:
+                  - PGP
+                keyId:
+                  type: string
+                  description: Receiver signing key name.
+                format:
+                  type: string
+                  description: Optional signing format (for example, Binary, Armored).
+            enableCDR:
+              type: string
+              description: Whether to enable CDR (Content Disarm and Reconstruction).
+              enum:
+              - "yes"
+              - "no"
+            enableFileArchive:
+              type: string
+              description: Whether to enable file archiving. Available when the receiver application type is SFTP Server.
+              enum:
+              - "yes"
+              - "no"
+            enableSFTPUniqueFiles:
+              type: string
+              description: Whether to enable SFTP unique files. Available when either sender or receiver application types are SFTP.
+              enum:
+              - "yes"
+              - "no"
+        webhooks:
+          type: array
+          description: |
+            Webhooks to attach to this workflow. This request shape is specific to the admin API and is normalized into the existing Portal webhook storage format on save.
+          items:
+            $ref: '#/components/schemas/WorkflowWebhookRequest'
+        metadata:
+          $ref: '#/components/schemas/WorkflowMetadata'
+        remarks:
+          type: string
+          description: Optional remarks for this workflow (e.g. "Workflow remarks").
+      allOf:
+      - if:
+          properties:
+            policyConfig:
+              properties:
+                senderDecrypt:
+                  properties:
+                    type:
+                      const: SLIFT
+                  required:
+                  - type
+          required:
+          - policyConfig
+        then:
+          properties:
+            policyConfig:
+              properties:
+                senderSignVerify:
+                  not: {}
+          description: |
+            When senderDecrypt.type is SLIFT, senderSignVerify is not available.
+      - if:
+          properties:
+            policyConfig:
+              properties:
+                receiverEncrypt:
+                  properties:
+                    type:
+                      const: SLIFT
+                  required:
+                  - type
+          required:
+          - policyConfig
+        then:
+          properties:
+            policyConfig:
+              properties:
+                receiverFileSign:
+                  not: {}
+          description: |
+            When receiverEncrypt.type is SLIFT, receiverFileSign is not available.
+      - if:
+          properties:
+            policyConfig:
+              properties:
+                sensitive:
+                  const: "yes"
+                scanbypass:
+                  const: "no"
+              required:
+              - sensitive
+              - scanbypass
+          required:
+          - policyConfig
+        then:
+          properties:
+            policyConfig:
+              required:
+              - senderDecrypt
+              - receiverEncrypt
+          description: |
+            When sensitive=yes and scanbypass=no, policyConfig.senderDecrypt and policyConfig.receiverEncrypt are required.
+      - if:
+          properties:
+            policyConfig:
+              properties:
+                sensitive:
+                  const: "yes"
+                scanbypass:
+                  const: "yes"
+              required:
+              - sensitive
+              - scanbypass
+          required:
+          - policyConfig
+        then:
+          description: |
+            When sensitive=yes and scanbypass=yes, scan bypass is active; policyConfig.senderDecrypt and policyConfig.receiverEncrypt are not required.
+    Workflow:
+      type: object
+      description: Persisted workflow resource returned after creation.
+      properties:
+        workflowId:
+          type: string
+          description: System-generated workflow identifier (ULID).
+        projectId:
+          type: string
+          description: ID of the project this workflow belongs to.
+        workflowName:
+          type: string
+        vanityId:
+          type: string
+        workflowTags:
+          type: array
+          items:
+            type: string
+        senderApp:
+          type: object
+          properties:
+            appId:
+              type: string
+        receiverApp:
+          type: object
+          properties:
+            appId:
+              type: string
+        policyConfig:
+          type: object
+          description: Policy configuration as submitted at creation.
+          properties:
+            allowedFileExt:
+              type: string
+            allowedFileSize:
+              type: string
+            sensitive:
+              type: string
+              enum:
+              - "yes"
+              - "no"
+            scanbypass:
+              type: string
+              enum:
+              - "yes"
+              - "no"
+            enableCDR:
+              type: string
+              enum:
+              - "yes"
+              - "no"
+            enableFileArchive:
+              type: string
+              enum:
+              - "yes"
+              - "no"
+            enableSFTPUniqueFiles:
+              type: string
+              enum:
+              - "yes"
+              - "no"
+            senderDecrypt:
+              type: object
+              properties:
+                type:
+                  type: string
+                  enum:
+                  - PGP
+                  - SLIFT
+                keyId:
+                  type: string
+            receiverEncrypt:
+              type: object
+              properties:
+                type:
+                  type: string
+                  enum:
+                  - PGP
+                  - SLIFT
+                keyId:
+                  type: string
+                format:
+                  type: string
+            senderSignVerify:
+              type: object
+              properties:
+                type:
+                  type: string
+                  enum:
+                  - PGP
+                keyId:
+                  type: string
+            receiverFileSign:
+              type: object
+              properties:
+                type:
+                  type: string
+                  enum:
+                  - PGP
+                keyId:
+                  type: string
+                format:
+                  type: string
+        webhooks:
+          type: array
+          description: Attached webhooks with human-readable event names.
+          items:
+            $ref: '#/components/schemas/WorkflowWebhookRequest'
+        metadata:
+          $ref: '#/components/schemas/WorkflowMetadata'
+        remarks:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        createdBy:
+          type: string
+          description: User or system that created the workflow.
+    WorkflowResponse:
+      type: object
+      description: |
+        Full workflow resource returned by GET /admin/v1/workflows/{workflowId}. Uses the same field names as the Create Workflow API.
+      required:
+      - workflowId
+      - projectId
+      - workflowName
+      - status
+      - senderApp
+      - receiverApp
+      - workflowTags
+      - policyConfig
+      - webhooks
+      - createdAt
+      properties:
+        workflowId:
+          type: string
+          description: System-generated workflow identifier (ULID).
+        projectId:
+          type: string
+          description: Owning project ULID.
+        workflowName:
+          type: string
+        vanityId:
+          type:
+          - string
+          - 'null'
+          description: Custom workflow identifier, or null if not set.
+        status:
+          type: string
+          description: Current workflow status.
+          examples:
+          - Active
+        senderApp:
+          type: object
+          required:
+          - appId
+          properties:
+            appId:
+              type: string
+              description: Sender application ID.
+        receiverApp:
+          type: object
+          required:
+          - appId
+          properties:
+            appId:
+              type: string
+              description: Receiver application ID.
+        workflowTags:
+          type: array
+          items:
+            type: string
+        policyConfig:
+          type: object
+          description: |
+            Policy configuration exactly as submitted at creation via POST /admin/v1/workflows.
+          properties:
+            allowedFileExt:
+              type: string
+              description: Comma-separated allowed file extensions.
+            allowedFileSize:
+              type: string
+              description: Max file size in MB (e.g. "50MB", "500MB", "1024MB").
+            sensitive:
+              type: string
+              enum:
+              - "yes"
+              - "no"
+            scanbypass:
+              type: string
+              enum:
+              - "yes"
+              - "no"
+            enableCDR:
+              type: string
+              enum:
+              - "yes"
+              - "no"
+            enableFileArchive:
+              type: string
+              enum:
+              - "yes"
+              - "no"
+              description: Only present when explicitly configured.
+            enableSFTPUniqueFiles:
+              type: string
+              enum:
+              - "yes"
+              - "no"
+            senderDecrypt:
+              type: object
+              description: Present when submitted at creation.
+              required:
+              - type
+              - keyId
+              properties:
+                type:
+                  type: string
+                  enum:
+                  - PGP
+                  - SLIFT
+                keyId:
+                  type: string
+                  description: UID of the sender decryption key.
+            senderSignVerify:
+              type: object
+              description: Present when submitted at creation (PGP only).
+              required:
+              - type
+              - keyId
+              properties:
+                type:
+                  type: string
+                  enum:
+                  - PGP
+                keyId:
+                  type: string
+                  description: UID of the sender signature verification key.
+            receiverEncrypt:
+              type: object
+              description: Present when submitted at creation.
+              required:
+              - type
+              - keyId
+              properties:
+                type:
+                  type: string
+                  enum:
+                  - PGP
+                  - SLIFT
+                keyId:
+                  type: string
+                  description: UID of the receiver encryption key.
+                format:
+                  type: string
+                  description: Encryption format. Applicable only for PGP.
+                  enum:
+                  - Binary
+                  - Armored
+            receiverFileSign:
+              type: object
+              description: Present when submitted at creation (PGP only).
+              required:
+              - type
+              - keyId
+              properties:
+                type:
+                  type: string
+                  enum:
+                  - PGP
+                keyId:
+                  type: string
+                  description: UID of the receiver signing key.
+                format:
+                  type: string
+                  description: Signing format. Applicable only for PGP.
+                  enum:
+                  - Binary
+                  - Armored
+        webhooks:
+          type: array
+          description: Webhooks in API format (same shape as the Create Workflow request).
+          items:
+            type: object
+            required:
+            - webhookId
+            - eventSubs
+            properties:
+              webhookId:
+                type: string
+              eventSubs:
+                type: array
+                items:
+                  type: string
+                  enum:
+                  - File Received
+                  - File Decrypt Failure
+                  - File Not Clean
+                  - File CDR Failure
+                  - File Encrypt Failure
+                  - File Ready For Download
+                  - Sanitised File Ready For Download
+                  - File Bypass Failed
+                  - File Signature Verification Failure
+                  - File Signing Failure
+        metadata:
+          type:
+          - object
+          - 'null'
+          properties:
+            sender_agency:
+              type: string
+            workflow_type:
+              type: string
+              enum:
+              - intra-agency
+              - inter-agency
+            receiver_agency:
+              type: string
+            sensitivity_level:
+              type: string
+              enum:
+              - low
+              - high
+            structured:
+              type: boolean
+            structured_data_types:
+              type:
+              - string
+              - 'null'
+            others:
+              type: boolean
+            others_data_types:
+              type:
+              - string
+              - 'null'
+            description:
+              type: string
+            datahive_consent:
+              type: boolean
+        remarks:
+          type:
+          - string
+          - 'null'
+          description: Optional remarks for this workflow.
+        createdAt:
+          type: string
+          format: date-time
+        createdBy:
+          type: string
+          description: 'Caller app that created the workflow. Format: admin-api:<app-id>'
+    WebhookCreateRequest:
+      type: object
+      required:
+      - projectId
+      - webhookName
+      - webhookEndpoint
+      - webhookPassword
+      - zone
+      properties:
+        projectId:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: 26-character ULID of a project mapped to the caller app.
+        webhookName:
+          type: string
+          description: |
+            Webhook display name. Allowed characters: letters, digits, spaces, _ - . / ( ). Must be unique among non-deleted webhooks within the project (case-sensitive).
+          minLength: 1
+          maxLength: 100
+          pattern: ^[a-zA-Z0-9 _\-\.\/()]+$
+        webhookEndpoint:
+          type: string
+          format: uri
+          maxLength: 200
+          description: HTTPS URL that CFT sends file transfer status updates to.
+        webhookPassword:
+          type: string
+          writeOnly: true
+          minLength: 8
+          maxLength: 50
+          description: |
+            HMAC key used to generate the x-cft-signature header. CFT computes an HMAC-SHA256 digest of each webhook request payload using this password as the key. Recipients should verify the signature to authenticate webhook calls. Stored securely; never returned in any response.
+        zone:
+          type: string
+          description: Network zone of the webhook endpoint.
+          enum:
+          - Internet
+          - Intranet
+    Webhook:
+      type: object
+      description: Persisted webhook resource returned after creation. The password is never returned.
+      required:
+      - webhookId
+      - projectId
+      - webhookName
+      - webhookEndpoint
+      - zone
+      - webhookStatus
+      - createdAt
+      properties:
+        webhookId:
+          type: string
+          description: |
+            System-generated webhook identifier (ULID). Used as `webhooks[].webhookId` in `POST /admin/v1/workflows`.
+        projectId:
+          type: string
+          description: ID of the project this webhook belongs to.
+        webhookName:
+          type: string
+        webhookEndpoint:
+          type: string
+          format: uri
+        zone:
+          type: string
+          enum:
+          - Internet
+          - Intranet
+          description: Network zone of the webhook endpoint.
+        webhookStatus:
+          type: string
+          enum:
+          - ACTIVE
+          - INACTIVE
+          description: Status of the webhook. Newly created webhooks are always ACTIVE.
+        createdAt:
+          type: string
+          format: date-time
+          description: Server time at webhook creation (UTC).
+    WebhookReadResponse:
+      type: object
+      description: |
+        Webhook resource returned by GET /admin/v1/webhooks/{webhookId}. The webhook password is never returned.
+      required:
+      - webhookId
+      - projectId
+      - webhookName
+      - webhookEndpoint
+      - zone
+      - webhookStatus
+      - createdAt
+      properties:
+        webhookId:
+          type: string
+          description: |
+            System-generated webhook identifier (ULID). Referenced as `webhooks[].webhookId` in `POST /admin/v1/workflows`.
+        projectId:
+          type: string
+          description: Owning project ULID.
+        webhookName:
+          type: string
+        webhookEndpoint:
+          type: string
+          format: uri
+          description: HTTPS endpoint URL that receives file transfer status updates.
+        zone:
+          type: string
+          enum:
+          - Internet
+          - Intranet
+          description: Network zone of the webhook endpoint.
+        webhookStatus:
+          type: string
+          enum:
+          - ACTIVE
+          - INACTIVE
+          description: Status of the webhook. Newly created webhooks are ACTIVE.
+        createdAt:
+          type: string
+          format: date-time
+          description: Server time at webhook creation (UTC).

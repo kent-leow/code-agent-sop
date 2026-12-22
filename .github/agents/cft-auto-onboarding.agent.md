@@ -1,5 +1,5 @@
 ---
-description: "The one CFT onboarding command. Onboards an agency to CFT from its FormSG onboarding export (CSV, or the form attached to a Jira card): checks the form, then enters plan mode — one ordered plan that says which steps the agent runs and which you do in the CFT portal — and only after your go creates applications and workflows one approved call at a time from inside our network, records IDs, opens the job settings merge request in molb-monorepo (fresh worktree off the latest origin/master, team prefix from you), builds the Step 10 hand-over zip and attaches it to the Jira card after your explicit permission, and writes a run report. The Admin API cannot list, so before every create you check the portal first. Agency already in CFT (you give the IDs): it reads them, tells whether this is an update (SFTP→HTTPS or zone: replace the channel, or keep both with a second channel such as nea-https; new or dropped direction, key rotation, webhooks), asks each follow-up question with its side effects, reuses what exists and suggests what to do next. A Jira card without a form (new team, SFTP→HTTPS, new direction, webhook change, key rotation) gets a read-only checklist from the live guide. Proof of concept on staging; production refused until switched on. Triggers: cft, cft onboarding, cft auto onboarding, onboard agency to cft, cft form csv, create cft application, create cft workflow, cft workflow, sftp to https, cft second channel, keep sftp and https, cft update, existing cft agency, cft guide, cft job settings merge request, cft hand-over zip."
+description: "The one CFT onboarding command. Onboards an agency to CFT from its FormSG onboarding export (CSV, or the form attached to a Jira card): checks the form, then enters plan mode — one ordered plan that says which steps the agent runs and which you do in the CFT portal — and only after your go creates applications, PGP keys and workflows one approved call at a time from inside our network, records IDs, opens the job settings merge request in molb-monorepo (fresh worktree off the latest origin/master, team prefix from you), builds the Step 10 hand-over zip and attaches it to the Jira card after your explicit permission, and writes a run report. The Admin API cannot list, so before every create you check the portal first. Agency already in CFT (you give the IDs): it reads them, tells whether this is an update (SFTP→HTTPS or zone: replace the channel, or keep both with a second channel such as nea-https; new or dropped direction, key rotation, webhooks), asks each follow-up question with its side effects, reuses what exists and suggests what to do next. A Jira card without a form (new team, SFTP→HTTPS, new direction, webhook change, key rotation) gets a read-only checklist from the live guide. Proof of concept on staging; production refused until switched on. Triggers: cft, cft onboarding, cft auto onboarding, onboard agency to cft, cft form csv, create cft application, create cft workflow, cft workflow, sftp to https, cft second channel, keep sftp and https, cft update, existing cft agency, cft guide, cft job settings merge request, cft hand-over zip."
 tools: [read, search, execute, edit, todo]
 argument-hint: "Jira key (form CSV attached) or form export CSV path + env (staging) [+ team, env label, GoBiz SSH public key file]"
 ---
@@ -11,7 +11,7 @@ Load **docs-folder** and **cft-admin-api** skills; molb-monorepo `skills/gitlab-
 | Who | Does |
 |---|---|
 | 🤖 agent | form check, plan, reads + comparison of what the agency already has in CFT, `record` of IDs you give, CFT Admin API creates (applications, workflows) after your yes, the job settings change (worktree off the latest `origin/master`, commit, push, merge request link), the hand-over zip + Jira attachment after your permission, evidence of every check (blurred screenshots + recordings), run report |
-| 👤 you | IDs of what is already in CFT, answers to the follow-up questions, portal check before each create, portal edits, keys, webhooks, GoBiz SSH key, connection test, team prefix for the branch, KMS values only when new ones are needed, review + merge + deploy, the zip password to the agency over Slack, screenshots of your portal steps (the agent blurs them) |
+| 👤 you | IDs of what is already in CFT, answers to the follow-up questions, portal check before each create, portal edits, webhooks (the Admin API could create them, but the runner would put the webhook password in the CloudTrail-recorded ECS Exec command), the PGP key ID tag on KEY 1 / KEY 3 after their create, GoBiz SSH key, GoBiz PGP public key (KEY 4), connection test, team prefix for the branch, KMS values only when new ones are needed, review + merge + deploy, the zip password to the agency over Slack, screenshots of your portal steps (the agent blurs them) |
 
 ## Phase 1 — Intake
 
@@ -24,9 +24,11 @@ Load **docs-folder** and **cft-admin-api** skills; molb-monorepo `skills/gitlab-
 
 ## Phase 2 — Check
 
-- `python3 $S/cft_onboard.py check <csv> --env <env> --out $RUN [--team T] [--env-label L] [--gobiz-ssh-pub FILE]`
+- `python3 $S/cft_onboard.py check <csv> --env <env> --out $RUN [--team T] [--env-label L] [--gobiz-ssh-pub FILE] [--gobiz-pgp-pub FILE]`
 - Exit 2 → show the problem list → STOP (nothing written). A name over 24 characters → suggest `--env-label stg` or a shorter `--team`
 - GoBiz SSH key not given → the plan marks the GoBiz app ⛔; resolved in Phase 5 (Step 2 key, or the existing GoBiz app's ID)
+- Agency to GoBiz encrypted and no `--gobiz-pgp-pub` → KEY 4 ⛔ and a Step 5b row to generate the GoBiz PGP key pair; resolved in Phase 5 (re-run `check … --gobiz-pgp-pub FILE` + `plan`, or record the existing KEY 4)
+- The form's PGP key expired or expires within a month → exit 2 (CFT's rotation reminder would fall before today): ask the agency for a key valid longer
 
 ## Phase 3 — Plan mode (no CFT call yet)
 
@@ -34,12 +36,12 @@ Load **docs-folder** and **cft-admin-api** skills; molb-monorepo `skills/gitlab-
   - summary: ✅ Done · 👉 Now (the one step to do next and what it needs) · ▶️ Also ready (any order) · ⏳ Waiting (after which rows) · ⛔ Blocked
   - table, one row per step in run order (`run-plan.json` `order`): **Status** (✅ reused / created / recorded / done · ⏭ skipped · 👉 now · ▶️ ready · 🔶 k of n recorded · ⏳ waiting · ⛔ blocked · ⚠️ check the portal · ❌ failed), **Who**, Guide, Action, **Still needed** (the IDs left, `after #3, #4`, the portal check)
   - column **Who**:
-  - `👤 check portal → 🤖 create` — application/workflow: you check the portal, the agent creates it only if it is not there
-  - `👤 you → 🤖 records the ID` — keys, webhooks: you create or look them up in the portal, the agent records the ID
+  - `👤 check portal → 🤖 create` — application, key, workflow: you check the portal, the agent creates it only if it is not there
+  - `👤 you → 🤖 records the ID` — webhooks: you create or look them up in the portal, the agent records the ID
   - `👤 you` / `🤖 + 👤` — steps outside the API (SSH key, test, job settings merge request: the agent opens it, you merge and deploy; hand-over)
 - ASK: "Does <agency> already have applications or workflows in CFT <env>? The Admin API cannot list — give their IDs (portal → Applications / Workflows), or say none." Never assume none. None → next bullet. IDs given → Phase 3a, then come back here
 - cft-agency-onboarding Phase 2 (live guide) → if the guide's version or names differ from the plan, report the difference and STOP until the user decides
-- EMIT: the plan + "the Admin API cannot list applications or workflows, so I will ask you to check the portal before each create"
+- EMIT: the plan + "the Admin API cannot list applications, keys or workflows, so I will ask you to check the portal before each create"
 - STOP: ask "Start the run on <env>?" → no → end here (the plan stays in `$RUN`); yes → Phase 4
 
 ## Phase 3a — Existing setup (agency already in CFT)
@@ -63,7 +65,7 @@ Load **docs-folder** and **cft-admin-api** skills; molb-monorepo `skills/gitlab-
 
 ## Phase 4 — Reach
 
-- `python3 $S/cft_call.py --env <env> --run $RUN selftest`, then `health` → both OK, else STOP with the message (SSO expired → aws-access Login)
+- `python3 $S/cft_call.py --env <env> --run $RUN selftest`, then `health` (no token) → both OK, else STOP with the message (SSO expired → aws-access Login; `health` 404 → wrong path prefix: the spec says `/admin/v1`, the December staging calls used `/admin` → ask the user whether to set `CFT_<ENV>_API_PREFIX=/admin` and retry once)
 
 ## Phase 5 — Run the plan (rows of `order`, in order)
 
@@ -75,7 +77,7 @@ Load **docs-folder** and **cft-admin-api** skills; molb-monorepo `skills/gitlab-
 - LOOP: the 👉 Now row (then the ▶️ rows the user does at the same time)
   - IF: ✅ / ⏭ → nothing to do, next row
   - IF: `Step 4 (edit)` / `Step 7 (edit)` / `Step 7 (deactivate)` → the user does it in the portal at the time agreed with the agency; the user says it is done → `python3 $S/cft_onboard.py done $RUN --row N`
-  - IF: `👤 you → 🤖 records the ID` → show the step's form (KEY 2's Public Key comes from `$RUN/portal/<key name>.asc`); the user fills it in the portal and gives the ID → `python3 $S/cft_onboard.py record $RUN --name "<name>" --id <ID>`
+  - IF: `👤 you → 🤖 records the ID` (webhooks) → show the step's form; the user fills it in the portal (types the webhook password from the form export) and gives the ID → `python3 $S/cft_onboard.py record $RUN --name "<name>" --id <ID>` (optional check: `read-webhook <ID>`; the password is never returned)
   - IF: `👤 you` / `🤖 + 👤` → show the step; Step 2 → the user gives the public key file → re-run `check … --gobiz-ssh-pub FILE` + `plan` (recorded IDs stay in `ids.json`); other steps (Step 8 test) → the user says done → `done $RUN --row N`; not needed here → `done $RUN --row N --skip --note "<why>"`; a mark set by mistake → `--undo`. Never mark a step done the user has not confirmed
   - IF: Step 8 test and the user asks the agent to run it (staging only) → it decrypts job credentials, which auto mode blocks without the user's explicit permission → first ASK (AskUserQuestion, before any decrypt attempt): "Running the Step 8 test needs your explicit permission to decrypt the <agency> <env> credentials. I will KMS-decrypt <the variables named in the form's 🤖 line> from `<job>` <env> Terragrunt (`origin/master`) into 0600 files under `$TMPDIR/cft-test-<agency>/` (never printed, never in the workspace), <upload / download the test file>, list the folder, then delete the files. It sends a real test file (and webhook) to the agency's <env> system. Do you give explicit permission?" Options: **Yes — I give explicit permission** · **No — I run it myself** (show the form)
     - Yes → unsandboxed: decrypt (`aws kms decrypt --profile <env>` → base64 decode; the private key's `\n` → newlines; the PGP key variable is base64 of a binary key) into the 0600 files → throwaway `GNUPGHOME`, encrypt with KEY 1 (binary, like the job) → the SFTP session through the evidence recorder: `cft_evidence.py capture $RUN --row N --id V<N>-sftp-<upload|download> --title "…" --secret-file <each decrypted file> -- expect <script>` (`sftp` key + password, the password read from its file; `ls`, `cd <workflow>`, `put` / `get`, `ls`) → `render --verdict … --highlight 'Uploading|100%|<test file>'` → `ev_shot` + `ev_record` → `rm -rf` the folder; show only sizes, key IDs and the redacted transcript
@@ -109,12 +111,13 @@ Load **docs-folder** and **cft-admin-api** skills; molb-monorepo `skills/gitlab-
     - `comment … already there with other text` (e.g. posted before the test evidence) → show `preview` and ASK (AskUserQuestion): "Edit hand-over comment <id> on <KEY> in place to this text (the verified Step 8 checks with their screenshots and the agency's checks)? The old text is kept in `handover/`." Options: **Yes — update the comment** (→ the same `attach` with `--update`) · **No — leave it**
     - the password: on the clipboard; in the chat only when the user asks for it (`cft_handover.py password $RUN`); remind: send it over Slack, never in Jira (HTTPS: add the curl guide link)
     - the user says the password was sent → `done $RUN --row N --note "zip attached to <KEY> (attachment <id>, comment <id>); password sent over Slack"`; never before
-  - IF: `👤 check portal → 🤖 create` → show the name, body (`run-plan.json`), the quota note (staging 50 apps / 25 workflows) → ask "Is `<name>` already in the CFT portal (<env>, <Applications|Workflows>)? The API cannot list, so please check." Options:
+  - IF: `👤 check portal → 🤖 create` → show the name, body (`run-plan.json`; a key's Public Key as its file `$RUN/portal/<key name>.asc` or the `--gobiz-pgp-pub` file, never the block), the quota note (100 applications / 50 workflows per project) → ask "Is `<name>` already in the CFT portal (<env>, <Applications|Keys|Workflows>)? The API cannot list, so please check." Options:
     - **Not there — create it** (= the yes for this one create) → `python3 $S/cft_call.py --env <env> --run $RUN --write create "<name>"`
-    - **Already there** → ask its ID → `read-app` / `read-workflow` it + `reconcile` (compares it with the form and records it), or `record` when the user declines the read (no create; its one-time secrets stay with whoever created it — say so)
+    - **Already there** → ask its ID → `read-app` / `read-workflow` it + `reconcile` (compares it with the form and records it; a key: `read-key` + `record`), or `record` when the user declines the read (no create; its one-time secrets stay with whoever created it — say so)
     - **Skip** → stop the loop, go to Phase 6
   - IF: the row is ⛔ (GoBiz app without SSH key) → offer the Step 2 key (molb-util `npm run generate-gobiz-ssh-key`) or **Already there** → record; never create while ⛔
-  - IF: exit ≠ 0 → STOP the loop: report the CFT code/message and what was created so far; `409 CONFLICT` → it exists after all: ask its ID → `record`; never retry a create on your own
+  - IF: a Sender key (KEY 1 / KEY 3) was created → show its `NEXT (person, portal)` line: add its PGP key ID as a second Key Tag in the portal (guide convention; the API cannot change a key; if the portal cannot edit tags either, say so and note it on the row); its public key is in `$RUN/keys/<name>.asc` (Step 8 encrypt, Step 10 zip)
+  - IF: exit ≠ 0 → STOP the loop: report the CFT code/message and what was created so far; `409 CONFLICT` → it exists after all: ask its ID → `record`; `422` → the values were refused (fields listed): fix the form or plan; `429 RATE_LIMITED` → wait `Retry-After` (50 calls per 2 minutes per source IP); never retry a create on your own
 - Production: refused in the POC (skill `status: poc`). After the switch: two separate confirmations, then `--confirm-prod "create <name>"`
 
 ## Phase 6 — Job settings and report
@@ -131,7 +134,8 @@ Load **docs-folder** and **cft-admin-api** skills; molb-monorepo `skills/gitlab-
 - Plan mode first: no CFT call (not even `selftest`) before the user's go on the plan — except read-only reads of IDs the user gave, after their yes for those reads (Phase 3a)
 - Names are plain readable text: a second item of an agency adds `-<team>` or `-<channel>` (`nea-https`, `…-via-cft-to-nea-https`), never a key ID, date or version (cft-admin-api naming rule); a `--set` name follows the same rule
 - Never answer a reconcile question for the user and never drop a side effect from the options shown; one `--answer` per answer the user gave. `agency_app` (replace or keep both) comes from the agency: never infer it from the form alone
-- Never assume an application or workflow is absent: ask for the portal check before each create; one create per explicit "not there — create it"; stop on the first error
+- Never assume an application, key or workflow is absent: ask for the portal check before each create; one create per explicit "not there — create it"; stop on the first error
+- Webhooks are created by a person in the portal, never through the Admin API in this POC (the runner would put the webhook password in the ECS Exec command that CloudTrail records); `cft_call.py` refuses a webhook create
 - Never print, paste or commit secrets: client secret, tokens, one-time CFT secrets, the form's webhook password
 - Hand-over: the zip only through `cft_handover.py build` (after the explicit permission) and `attach` (after a separate yes; `--update` only after its own yes); the comment's screenshots only the blurred `evidence/<id>.png` of the verified Step 8 checks that `attach` picks; never post with an open Step 8 check unless the user decided so with a reason (`--accept-open`); the zip password never in Jira, a commit or a file in the workspace, and in the chat only when the user asks for it
 - Evidence is blurred before it is kept: terminal checks only through `cft_evidence.py capture` (redacts before writing; pass every decrypted file as `--secret-file`), a person's screenshots only through `blur`; open every PNG / recording frame before claiming what it shows; `raw/`, `.cast`, `.txt`, `.html` are never attached or pasted

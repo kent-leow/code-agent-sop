@@ -182,6 +182,51 @@ class FormCheck(Base):
                 self.assertFalse((self.run_dir / "request.json").exists())
                 self.assertNotIn(SECRET, r.stdout + r.stderr)
 
+    def test_spec_limits_on_keys_and_webhooks(self):
+        ago = 100 * 86400
+        cases = {
+            "the key expired on": pgp_signed_block(life=50 * 86400, created=days_from_now(-100)),
+            "within a month": pgp_signed_block(life=ago + 10 * 86400, created=days_from_now(-100)),
+        }
+        for expected, key in cases.items():
+            with self.subTest(expected=expected):
+                r = self.check(response(**{"Public key for PGP file encryption": key}))
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn(f"pgp_public_key: {expected}" if "expired" in expected else expected, r.stderr)
+        long_url = "https://agency.example.invalid/" + "a" * 200
+        r = self.check(response(**{"Webhook URL": long_url}))
+        self.assertIn(f"webhook_url: {len(long_url)} characters; CFT allows 200", r.stderr)
+        for pw in ("x" * 7, "x" * 51):
+            r = self.check(response(**{"Webhook password": pw}))
+            self.assertEqual(r.returncode, 2)
+            self.assertIn(f"webhook_password: must be 8-50 characters (CFT rule); the form's has {len(pw)}", r.stderr)
+            self.assertNotIn(pw, r.stdout + r.stderr)
+
+    def test_rotate_by_follows_the_agency_key_expiry(self):
+        from datetime import datetime, timezone
+        created, life = days_from_now(-10), 400 * 86400
+        key = pgp_signed_block(life=life, created=created)
+        plan, _ = self.plan(response(**{"Public key for PGP file encryption": key}))
+        two = next(s for s in plan["steps"] if s["kind"] == "key" and s["body"]["keyType"] == "RECEIVER")
+        self.assertEqual(two["body"]["rotateBy"],
+                         datetime.fromtimestamp(created + life, timezone.utc).strftime("%Y-%m-%d"))
+
+    def test_gobiz_pgp_key_checked_and_noted_when_not_needed(self):
+        bad = self.write("not a key", "gobiz.asc")
+        both = {"Do you require file transfer from Agency to GoBusiness?": "Yes",
+                "Do you require file encryption from Agency to GoBusiness?": "Yes"}
+        r = self.check(response(**both), extra=("--gobiz-pgp-pub", str(bad)))
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("gobiz_pgp_pub: ", r.stderr)
+        old = self.write(pgp_signed_block(life=50 * 86400, created=days_from_now(-100)), "old.asc")
+        r = self.check(response(**both), extra=("--gobiz-pgp-pub", str(old)))
+        self.assertIn("gobiz_pgp_pub: the key expired on", r.stderr)
+        good = self.write(pgp_signed_block(), "good.asc")
+        r = self.check(response(), extra=("--gobiz-pgp-pub", str(good)))           # agency → GoBiz not requested
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("gobiz_pgp_pub: given but agency to GoBiz encryption is not requested; not used", r.stdout)
+        self.assertIsNone(json.loads((self.run_dir / "request.json").read_text())["gobiz_pgp_public_key"])
+
     def test_every_problem_reported_at_once(self):
         r = self.check(response(**{"Agency": "x", "Webhook URL": "", "Public key for PGP file encryption": ""}))
         self.assertEqual(r.returncode, 2)
@@ -235,6 +280,8 @@ class FormCheck(Base):
 
 
 class CallPlan(Base):
+    m = load("cft_onboard", ONBOARD)
+
     def gobiz_key(self) -> str:
         p = self.dir / "gobiz.pub"
         p.write_text(f"ssh-rsa {ssh_rsa_b64(b'g')} engineer@laptop\n")
@@ -245,7 +292,12 @@ class CallPlan(Base):
                                         "Do you require file encryption from Agency to GoBusiness?": "Yes"}),
                             extra=("--gobiz-ssh-pub", self.gobiz_key()))
         steps = {s["name"]: s for s in plan["steps"]}
-        self.assertEqual(list(steps), ["gobiz (nea)", "nea", "gobiz-to-nea-staging", "nea-to-gobiz-staging"])
+        self.assertEqual(list(steps), ["gobiz (nea)", "nea",
+                                       "gobiz-uses-this-public-key-to-encrypt-files-via-cft-to-nea",
+                                       "cft-uses-this-key-to-encrypt-files-from-gobiz-via-cft-to-nea",
+                                       "nea-uses-this-public-key-to-encrypt-files-via-cft-to-gobiz",
+                                       "cft-uses-this-key-to-encrypt-files-from-nea-via-cft-to-gobiz",
+                                       "gobiz-to-nea-staging", "nea-to-gobiz-staging"])
         gobiz = steps["gobiz (nea)"]["body"]
         self.assertEqual((gobiz["appZone"], gobiz["appType"], gobiz["sftpClientAuth"]),
                          ("Internet", "SFTP Client", "SSH Key AND Password"))
@@ -274,8 +326,14 @@ class CallPlan(Base):
             "webhook:nea-staging-webhook": ["File Encrypt Failure", "File Ready For Download"]})
         self.assertEqual(hooks_back["webhook:staging-cft-webhook-consumer"], ["File Ready For Download"])
         self.assertEqual(hooks_back["webhook:nea-staging-webhook"], ["File Decrypt Failure", "File Not Clean"])
-        self.assertNotIn("app:nea", steps["nea-to-gobiz-staging"]["needs"])
-        self.assertIn("key:nea-uses-this-public-key-to-encrypt-files-via-cft-to-gobiz", steps["nea-to-gobiz-staging"]["needs"])
+        back_step = steps["nea-to-gobiz-staging"]
+        self.assertEqual(back_step["needs"], ["webhook:nea-staging-webhook", "webhook:staging-cft-notification-service",
+                                              "webhook:staging-cft-webhook-consumer"])   # a person records these
+        self.assertEqual(back_step["after"], [                                          # earlier creates make these
+            "app:gobiz (nea)", "app:nea", "key:cft-uses-this-key-to-encrypt-files-from-nea-via-cft-to-gobiz",
+            "key:nea-uses-this-public-key-to-encrypt-files-via-cft-to-gobiz"])
+        self.assertIn("GoBiz PGP public key not given", steps[
+            "cft-uses-this-key-to-encrypt-files-from-nea-via-cft-to-gobiz"]["blocked"])   # KEY 4 needs --gobiz-pgp-pub
 
     def test_one_direction_unencrypted_sftp(self):
         plan, _ = self.plan(response(**{"Which protocol will you be using for file transfers": "SFTP",
@@ -300,9 +358,9 @@ class CallPlan(Base):
     def test_manual_steps_and_markdown_have_no_secret(self):
         plan, r = self.plan(response(), extra=("--gobiz-ssh-pub", self.gobiz_key()))
         guides = [m["guide"] for m in plan["manual"]]
-        self.assertEqual(guides, ["Step 5a", "Step 6", "Step 7a", "Step 8", "Step 9", "Step 10"])
+        self.assertEqual(guides, ["Step 6", "Step 7a", "Step 8", "Step 9", "Step 10"])   # keys are creates now
         md = (self.run_dir / "run-plan.md").read_text()
-        self.assertIn("| 6 | ⏳ waiting | 👤 check portal → 🤖 create | Step 7 + 7a | Create workflow `gobiz-to-nea-staging`", md)
+        self.assertIn("| 7 | ⏳ waiting | 👤 check portal → 🤖 create | Step 7 + 7a | Create workflow `gobiz-to-nea-staging`", md)
         self.assertIn("never copied by this tool", md)
         out = self.all_outputs(r)
         self.assertNotIn(SECRET, out)
@@ -314,8 +372,8 @@ class CallPlan(Base):
         steps = {s["id"]: s for s in plan["steps"]}
         guides = [steps[o["call"]]["guide"] if "call" in o else plan["manual"][o["manual"]]["guide"]
                   for o in plan["order"]]
-        self.assertEqual(guides, ["Step 2", "Step 3", "Step 4.2", "Step 5a", "Step 5b", "Step 6",
-                                  "Step 7a", "Step 7 + 7a", "Step 7 + 7a", "Step 8", "Step 9", "Step 10"])
+        self.assertEqual(guides, ["Step 2", "Step 3", "Step 4.2", "Step 5b", "Step 5a", "Step 5a", "Step 5b", "Step 5b",
+                                  "Step 6", "Step 7a", "Step 7 + 7a", "Step 7 + 7a", "Step 8", "Step 9", "Step 10"])
         self.assertEqual(len(plan["order"]), len(plan["steps"]) + len(plan["manual"]))
         recorded_at = {r: i for i, o in enumerate(plan["order"]) if "manual" in o
                        for r in plan["manual"][o["manual"]].get("record", [])}
@@ -324,20 +382,31 @@ class CallPlan(Base):
                 self.assertEqual(o["who"], "agent")
                 for r in steps[o["call"]]["needs"]:
                     self.assertLess(recorded_at[r], i, f"{r} must be recorded before {steps[o['call']]['name']}")
+                for r in steps[o["call"]]["after"]:
+                    made_at = next(j for j, x in enumerate(plan["order"])
+                                   if "call" in x and f"{steps[x['call']]['kind']}:{steps[x['call']]['name']}" == r)
+                    self.assertLess(made_at, i, f"{r} must be created before {steps[o['call']]['name']}")
         step9 = next(o for o in plan["order"] if "manual" in o and plan["manual"][o["manual"]]["guide"] == "Step 9")
         self.assertEqual(step9["who"], "agent+person")
         md = (self.run_dir / "run-plan.md").read_text()
-        self.assertIn("cannot list applications or workflows", md)
+        self.assertIn("cannot list applications, keys or workflows", md)
         self.assertIn("| 1 | 👉 **now** · ▶️ ready | 👤 you | Step 2 |", md)
         self.assertIn("| 2 | ⛔ blocked | 👤 check portal → 🤖 create | Step 3 | Create app `gobiz (nea)`", md)
-        self.assertIn("| 4 | ▶️ ready | 👤 you → 🤖 records the ID | Step 5a |", md)
+        self.assertIn("| 4 | ▶️ ready | 👤 you | Step 5b | Generate the GoBiz PGP key pair", md)
+        self.assertIn("| 5 | ▶️ ready | 👤 check portal → 🤖 create | Step 5a | Create key "
+                      "`gobiz-uses-this-public-key-to-encrypt-files-via-cft-to-nea` (Sender, PGP, CFT makes the key pair, "
+                      "tags gobiz-to-nea) |", md)
+        self.assertIn("| 8 | ⛔ blocked | 👤 check portal → 🤖 create | Step 5b | Create key "
+                      "`cft-uses-this-key-to-encrypt-files-from-nea-via-cft-to-gobiz`", md)
 
     def test_env_label_shortens_workflows_only(self):
         both = response(**{"Do you require file transfer from Agency to GoBusiness?": "Yes",
                            "Do you require file encryption from Agency to GoBusiness?": "No"})
         plan, _ = self.plan(both, extra=("--team", "eaisx", "--env-label", "stg", "--gobiz-ssh-pub", self.gobiz_key()))
         steps = {s["name"]: s for s in plan["steps"]}
-        self.assertEqual(list(steps), ["gobiz (nea)", "nea-eaisx", "gobiz-to-nea-eaisx-stg", "nea-eaisx-to-gobiz-stg"])
+        self.assertEqual(list(steps), ["gobiz (nea)", "nea-eaisx", "gobiz-uses-this-public-key-to-encrypt-files-via-cft-to-nea",
+                                       "cft-uses-this-key-to-encrypt-files-from-gobiz-via-cft-to-nea-eaisx",
+                                       "gobiz-to-nea-eaisx-stg", "nea-eaisx-to-gobiz-stg"])
         hooks = {h["webhookId"]["$ref"] for s in plan["steps"] for h in s["body"].get("webhooks", [])}
         self.assertEqual(hooks, {"webhook:staging-cft-notification-service", "webhook:staging-cft-webhook-consumer",
                                  "webhook:nea-eaisx-staging-webhook"})
@@ -345,23 +414,45 @@ class CallPlan(Base):
         self.assertEqual(step6["record"], ["webhook:nea-eaisx-staging-webhook"])
 
     def test_key_steps_carry_guide_tags_and_names(self):
-        plan, _ = self.plan(response(**{"Do you require file transfer from Agency to GoBusiness?": "Yes",
-                                        "Do you require file encryption from Agency to GoBusiness?": "Yes"}),
-                            extra=("--team", "eaisx", "--env-label", "stg", "--gobiz-ssh-pub", self.gobiz_key()))
-        manual = {m["guide"]: m for m in plan["manual"]}
-        a, b = manual["Step 5a"], manual["Step 5b"]
-        self.assertEqual(a["values"], ["gobiz-uses-this-public-key-to-encrypt-files-via-cft-to-nea",
-                                       "cft-uses-this-key-to-encrypt-files-from-gobiz-via-cft-to-nea-eaisx"])
-        self.assertIn("KEY 1 `gobiz-uses-this-public-key-to-encrypt-files-via-cft-to-nea` (Sender, PGP, expiry 1 year, "
-                      "tags `gobiz-to-nea`", a["what"])
-        self.assertIn("tags `gobiz-to-nea-eaisx` + the agency key's PGP key ID", a["what"])
-        self.assertEqual(b["values"], ["nea-uses-this-public-key-to-encrypt-files-via-cft-to-gobiz",
-                                       "cft-uses-this-key-to-encrypt-files-from-nea-via-cft-to-gobiz"])
-        self.assertIn("name `GoBusiness Staging for file transfers from nea via cft`", b["what"])
-        self.assertEqual(b["what"].count("tags `nea-to-gobiz`"), 2)
-        for m in (a, b):
-            self.assertIn("already exists from another team", m["what"])
+        both = response(**{"Do you require file transfer from Agency to GoBusiness?": "Yes",
+                           "Do you require file encryption from Agency to GoBusiness?": "Yes"})
+        plan, _ = self.plan(both, extra=("--team", "eaisx", "--env-label", "stg", "--gobiz-ssh-pub", self.gobiz_key()))
+        keys = {s["name"]: s for s in plan["steps"] if s["kind"] == "key"}
+        k1, k2 = "gobiz-uses-this-public-key-to-encrypt-files-via-cft-to-nea", \
+            "cft-uses-this-key-to-encrypt-files-from-gobiz-via-cft-to-nea-eaisx"
+        k3, k4 = "nea-uses-this-public-key-to-encrypt-files-via-cft-to-gobiz", \
+            "cft-uses-this-key-to-encrypt-files-from-nea-via-cft-to-gobiz"
+        self.assertEqual(list(keys), [k1, k2, k3, k4])
+        self.assertEqual({k: (s["guide"], s["op"]) for k, s in keys.items()},
+                         {k1: ("Step 5a", "create-key"), k2: ("Step 5a", "create-key"),
+                          k3: ("Step 5b", "create-key"), k4: ("Step 5b", "create-key")})
+        one = keys[k1]["body"]
+        self.assertEqual(one, {"keyName": k1, "keyType": "SENDER", "encryptionStandard": "PGP",
+                               "rotationReminder": {"value": 1, "unit": "MONTH"}, "keyTags": ["gobiz-to-nea"]})
+        two = keys[k2]["body"]                                          # the agency's key, Rotate By = 1 year
+        self.assertEqual((two["keyType"], two["keyTags"]), ("RECEIVER", ["gobiz-to-nea-eaisx"]))
+        self.assertTrue(two["publicKey"].startswith("-----BEGIN PGP PUBLIC KEY BLOCK-----"))
+        self.assertEqual(two["rotateBy"], self.m.add_months(self.m.today(), 12))
+        self.assertEqual(keys[k3]["body"]["keyTags"], ["nea-to-gobiz"])
+        self.assertIn("GoBiz PGP public key not given", keys[k4]["blocked"])
+        gen = next(m for m in plan["manual"] if m["guide"] == "Step 5b")
+        self.assertIn("name and comment `GoBusiness Staging for file transfers from nea via cft`", gen["what"])
+        self.assertIn("--gobiz-pgp-pub", gen["what"])
+        self.assertNotIn("Step 5a", [m["guide"] for m in plan["manual"]])
 
+        gobiz_pgp = self.dir / "gobiz.asc"                              # with the GoBiz key: KEY 4 can be created
+        gobiz_pgp.write_text(pgp_signed_block())
+        plan, _ = self.plan(both, extra=("--team", "eaisx", "--env-label", "stg", "--gobiz-ssh-pub", self.gobiz_key(),
+                                         "--gobiz-pgp-pub", str(gobiz_pgp)))
+        four = next(s for s in plan["steps"] if s["name"] == k4)
+        kid = self.m.pgp_key_id(pgp_signed_block())
+        self.assertNotIn("blocked", four)
+        self.assertEqual((four["body"]["keyType"], four["body"]["keyTags"]), ("RECEIVER", ["nea-to-gobiz", kid]))
+        self.assertEqual(four["body"]["publicKey"], pgp_signed_block())
+        self.assertNotIn("Step 5b", [m["guide"] for m in plan["manual"]])
+        md = (self.run_dir / "run-plan.md").read_text()
+        self.assertIn("| Public Key | the GoBiz key given to `check --gobiz-pgp-pub` |", md)
+        self.assertIn("add that PGP key ID as a second Key Tag in the portal", md)
     def test_plan_rejects_foreign_json(self):
         p = self.write("{}", "x.json")
         r = self.onboard("plan", str(p), "--out", str(self.run_dir))
@@ -453,53 +544,52 @@ class JobSettingsAndReport(Base):
 
     def test_progress_shows_done_now_ready_and_waiting(self):
         self.plan(response(), extra=("--gobiz-ssh-pub", CallPlan.gobiz_key(self)))
+        k1, k2 = "gobiz-uses-this-public-key-to-encrypt-files-via-cft-to-nea", "cft-uses-this-key-to-encrypt-files-from-gobiz-via-cft-to-nea"
         st = self.status()
-        self.assertIn("**0 of 9 steps done**", st)
+        self.assertIn("**0 of 10 steps done**", st)
         self.assertIn("| 👉 Now | #1 Create app `gobiz (nea)` — needs your portal check", st)
-        self.assertIn("| ▶️ Also ready (any order) | #2 Create app `nea` · #3 Step 5a:", st)
-        self.assertIn("#6 Create workflow `gobiz-to-nea-staging` (after #3, #4, #5)", st)
-        self.assertIn("#7 Step 8: Test the connection and a file transfer with the agency (after #1, #2, #6)", st)
-        self.assertIn("| 6 | ⏳ waiting | 👤 check portal → 🤖 create | Step 7 + 7a |", st)
-        self.assertIn("| after #3, #4, #5 |", st)
+        self.assertIn(f"| ▶️ Also ready (any order) | #2 Create app `nea` · #3 Create key `{k1}` · #4 Create key `{k2}` "
+                      "· #5 Step 6:", st)
+        self.assertIn("#7 Create workflow `gobiz-to-nea-staging` (after #1, #2, #3, #4, #5, #6)", st)
+        self.assertIn("#8 Step 8: Test the connection and a file transfer with the agency (after #1, #2, #3, #4, #7)", st)
+        self.assertIn("| 7 | ⏳ waiting | 👤 check portal → 🤖 create | Step 7 + 7a |", st)
+        self.assertIn("| after #1, #2, #3, #4, #5, #6 |", st)
 
         out = self.record("gobiz (nea)", APP_ID).stdout          # record refreshes the progress
         self.assertIn("| ✅ Done | #1 Reuse app `gobiz (nea)` |", out)
         self.assertIn(f"| 1 | ✅ recorded | — | Step 3 | Reuse app `gobiz (nea)` (`{APP_ID}`), already in the portal |",
                       (self.run_dir / "run-plan.md").read_text())
         self.record("nea", ulid("NEA"))
-        k1, k2 = "gobiz-uses-this-public-key-to-encrypt-files-via-cft-to-nea", \
-            "cft-uses-this-key-to-encrypt-files-from-gobiz-via-cft-to-nea"
-        st = self.record(k1, K1_ID).stdout
-        self.assertIn(f"| 👉 Now | #3 Step 5a: `{k2}` — do it in the portal (or look it up), then give me the ID |", st)
-        self.assertIn("| 3 | 👉 **now** · 🔶 1 of 2 recorded |", st)
-        self.assertIn(f"| the ID of `{k2}` |", st)
+        st = self.record(k1, K1_ID).stdout                     # a key already in the portal: recorded, not created
+        self.assertIn(f"| 3 | ✅ recorded | — | Step 5a | Reuse key `{k1}` (`{K1_ID}`), already in the portal |", st)
+        self.assertIn(f"| 👉 Now | #4 Create key `{k2}` — needs your portal check", st)
         for name, ident in ((k2, K2_ID), ("nea-staging-webhook", WH_ID), ("staging-cft-notification-service", ulid("GN"))):
             st = self.record(name, ident).stdout
-        self.assertIn("| 👉 Now | #6 Create workflow `gobiz-to-nea-staging` — needs your portal check (not there yet?), "
+        self.assertIn("| 👉 Now | #7 Create workflow `gobiz-to-nea-staging` — needs your portal check (not there yet?), "
                       "then your yes |", st)
-        self.assertIn("**5 of 9 steps done**", st)
-
+        self.assertIn("**6 of 10 steps done**", st)
     def test_done_marks_only_person_steps_without_ids(self):
         self.plan(response(), extra=("--gobiz-ssh-pub", CallPlan.gobiz_key(self)))
         self.assertIn("is a CFT call", self.done(1).stderr)
-        self.assertIn("is done when its IDs are recorded", self.done(3).stderr)
-        self.assertIn("waits for rows #1, #2, #6", self.done(7).stderr)
-        self.assertIn("--skip needs --note", self.done(9, "--skip").stderr)
-        self.assertIn("plan has rows 1-9", self.done(10).stderr)
+        self.assertIn("is a CFT call", self.done(3).stderr)                     # a key create
+        self.assertIn("is done when its IDs are recorded", self.done(5).stderr)
+        self.assertIn("waits for rows #1, #2, #3, #4, #7", self.done(8).stderr)
+        self.assertIn("--skip needs --note", self.done(10, "--skip").stderr)
+        self.assertIn("plan has rows 1-10", self.done(11).stderr)
         self.assertFalse((self.run_dir / "progress.json").exists())
-        r = self.done(9, "--skip", "--note", "agency already has the credentials")
+        r = self.done(10, "--skip", "--note", "agency already has the credentials")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("| ✅ Done | #9 Step 10: Pass the account details to the agency in a password-protected zip "
+        self.assertIn("| ✅ Done | #10 Step 10: Pass the account details to the agency in a password-protected zip "
                       "(skipped) |", r.stdout)
-        self.assertIn("| 9 | ⏭ skipped | — | Step 10 |", r.stdout)
+        self.assertIn("| 10 | ⏭ skipped | — | Step 10 |", r.stdout)
         self.assertIn("— (agency already has the credentials) |", r.stdout)
         marks = json.loads((self.run_dir / "progress.json").read_text())["marks"]
         self.assertEqual(marks["step:Step 10"]["state"], "skipped")
         self.assertIn("⏭ **Step 10**", self.report())
         self.assertIn("## Progress", self.report())
-        r = self.done(9, "--undo")
+        r = self.done(10, "--undo")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("| 9 | ⏳ waiting |", r.stdout)
+        self.assertIn("| 10 | ⏳ waiting |", r.stdout)
         self.assertEqual(json.loads((self.run_dir / "progress.json").read_text())["marks"], {})
 
     def test_person_step_done_after_the_creates(self):
@@ -507,11 +597,15 @@ class JobSettingsAndReport(Base):
         for name, ident in (("gobiz (nea)", APP_ID), ("nea", ulid("NEA")), ("gobiz-to-nea-staging", ulid("G2A"))):
             self.record(name, ident)
         st = self.status()
-        self.assertIn("| 👉 Now | #3 Step 5a:", st)
-        self.assertIn("#7 Step 8: Test the connection and a file transfer with the agency", st.split("⏳")[0])
-        r = self.done(7)
+        self.assertIn("| 👉 Now | #3 Create key `gobiz-uses-this-public-key-to-encrypt-files-via-cft-to-nea`", st)
+        self.assertIn("waits for rows #3, #4", self.done(8).stderr)            # the test waits for the key creates too
+        self.record("gobiz-uses-this-public-key-to-encrypt-files-via-cft-to-nea", K1_ID)
+        self.record("cft-uses-this-key-to-encrypt-files-from-gobiz-via-cft-to-nea", K2_ID)
+        st = self.status()
+        self.assertIn("#8 Step 8: Test the connection and a file transfer with the agency", st.split("⏳")[0])
+        r = self.done(8)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("| 7 | ✅ done | — | Step 8 |", r.stdout)
+        self.assertIn("| 8 | ✅ done | — | Step 8 |", r.stdout)
         self.assertIn("✅ **Step 8**", self.report())
 
 
@@ -525,23 +619,24 @@ class JobSettingsAndReport(Base):
         self.record("nea", ulid("NEA"))
         st = self.status()
         now = st.split("## How to do it (the steps to do now)")[1]
-        self.assertIn("### #3 · 👉 now · Step 5a:", now)
-        self.assertIn("→ Keys → Project Selection: the staging project → Create Key", now)
-        for row in (f"| Key Name | `{k1}` |", "| Key Type | Sender |", "| Key Tags | `gobiz-to-nea` |",
+        self.assertIn(f"### #3 · 👉 now · Create key `{k1}`", now)
+        self.assertIn("→ Keys → Project Selection: the staging project", now)
+        for row in (f"| Find | `{k1}` |", f"| Key Name | `{k1}` |", "| Key Type | Sender |", "| Key Tags | `gobiz-to-nea` |",
+                    "| Rotate By | set by CFT: 1 year after the create |", "| Rotation Reminder | 1 Month(s) |",
                     f"| Key Name | `{k2}` |", "| Key Type | Receiver |", "| Encryption Standard | PGP |",
-                    f"| Public Key | paste all of `portal/{k2}.asc` (the agency's key from the form) |",
+                    f"| Public Key | the agency's key from the form (`portal/{k2}.asc`) |",
                     "| Webhook Name | `nea-staging-webhook` |",
                     "| Webhook URL | `https://agency.example.invalid/api/webhooks/cft` |", "| Zone | Intranet",
                     "| Find | `staging-cft-notification-service` |"):
             self.assertIn(row, now)
         self.assertIn("| Password | the webhook password from the form export", now)
-        self.assertNotIn("### #6", now)                                       # waiting rows: in run-plan.md only
+        self.assertNotIn("### #7", now)                                       # waiting rows: in run-plan.md only
         self.assertNotIn(SECRET, st)
-        st = self.record(k1, K1_ID).stdout                                    # a recorded key drops its form
+        st = self.record(k1, K1_ID).stdout                                    # a recorded key drops its forms
         self.assertNotIn(f"| Key Name | `{k1}` |", st)
         self.assertIn(f"| Key Name | `{k2}` |", st)
         md = (self.run_dir / "run-plan.md").read_text()
-        for row in ("### #6 · ⏳ waiting · Create workflow `gobiz-to-nea-staging`", "| Find | `gobiz-to-nea-staging` |",
+        for row in ("### #7 · ⏳ waiting · Create workflow `gobiz-to-nea-staging`", "| Find | `gobiz-to-nea-staging` |",
                     "| Sender Application | `gobiz (nea)` |", "| Receiver Application | `nea` |",
                     "| Workflow Vanity ID | `gobiz-to-nea-staging` |",
                     f"| Enable receiver encryption | ticked, PGP, key `{k2}`, Format Binary |",
@@ -569,8 +664,10 @@ class JobSettingsAndReport(Base):
         md = self.report()
         self.assertIn("| 1 | app | `gobiz (nea)` | ❌ 429 | QUOTA_EXCEEDED | — |", md)
         self.assertIn("| 2 | app | `nea` | ⚠️ unknown outcome | runner_timeout | — |", md)
-        self.assertIn("| 3 | workflow | `gobiz-to-nea-staging` | not run |", md)
-        self.assertIn('--name "gobiz-uses-this-public-key-to-encrypt-files-via-cft-to-nea"', md)
+        self.assertIn("| 3 | key | `gobiz-uses-this-public-key-to-encrypt-files-via-cft-to-nea` | not run |", md)
+        self.assertIn("| 5 | workflow | `gobiz-to-nea-staging` | not run |", md)
+        self.assertIn("Create `gobiz-uses-this-public-key-to-encrypt-files-via-cft-to-nea` (needs the developer's yes)", md)
+        self.assertIn("`gobiz-to-nea-staging`: create or record `webhook:nea-staging-webhook`", md)
         self.assertIn("Check the portal for `nea`", md)
         self.assertIn("ask the CFT team", md)
         self.assertIn("not written yet", md)
@@ -661,6 +758,97 @@ class CallGuards(Base):
     def test_create_refused_without_write(self):
         self.assert_refused(["create", "nea"], "re-run with --write")
 
+    def test_health_needs_no_token_and_uses_the_spec_prefix(self):
+        code, _, err = self.call("health")
+        self.assertEqual(code, 0, err)
+        self.m.mint_token.assert_not_called()                        # spec: health is public (security: [])
+        self.assertEqual(self.remote.call_args[0][2], self.m.NO_TOKEN)
+        self.assertEqual(self.remote.call_args[0][3]["path"], "/admin/v1/health")
+        with mock.patch.dict(os.environ, {"CFT_STG_API_PREFIX": "/admin"}):   # the path the 14-16 Dec calls used
+            self.call("health")
+        self.assertEqual(self.remote.call_args[0][3]["path"], "/admin/health")
+        with mock.patch.dict(os.environ, {"CFT_STG_API_PREFIX": "admin/v1; rm"}):
+            code, _, err = self.call("health")
+        self.assertEqual(code, 1)
+        self.assertIn("must look like /admin/v1", err)
+
+    def test_reads_take_a_ulid_only_and_save_keys_and_webhooks(self):
+        self.assert_refused(["read-workflow", "gobiz-to-nea-staging"], "the vanity ID is not accepted")
+        self.assert_refused(["read-key", "not-a-ulid"], "26-character key ID")
+        self.remote.return_value = {"status": 200, "enc": {}, "lost": [], "body": {
+            "keyId": KEY_ID, "keyName": "k1", "keyType": "SENDER", "publicKey": "-----BEGIN PGP PUBLIC KEY BLOCK-----"}}
+        code, out, err = self.call("read-key", KEY_ID.lower())          # lower case is turned into upper case
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.remote.call_args[0][3]["path"], f"/admin/v1/keys/{KEY_ID}")
+        self.assertEqual(json.loads((self.run_dir / "existing" / f"key-{KEY_ID}.json").read_text())["kind"], "key")
+        self.remote.return_value = {"status": 200, "enc": {}, "lost": [], "body": {
+            "webhookId": WH_ID, "webhookName": "nea-staging-webhook", "zone": "Intranet", "webhookPassword": SECRET}}
+        code, out, err = self.call("read-webhook", WH_ID)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.remote.call_args[0][3]["path"], f"/admin/v1/webhooks/{WH_ID}")
+        saved = (self.run_dir / "existing" / f"webhook-{WH_ID}.json").read_text()
+        self.assertIn("nea-staging-webhook", saved)
+        self.assertNotIn(SECRET, out + err + saved)
+
+    def add_step(self, step: dict):
+        plan = json.loads((self.run_dir / "run-plan.json").read_text())
+        plan["steps"].append(step)
+        (self.run_dir / "run-plan.json").write_text(json.dumps(plan))
+
+    def test_key_create_saves_the_public_key_and_says_what_a_person_adds(self):
+        body = {"keyName": "k1", "keyType": "SENDER", "encryptionStandard": "PGP",
+                "rotationReminder": {"value": 1, "unit": "MONTH"}, "keyTags": ["gobiz-to-nea"]}
+        self.add_step({"name": "k1", "kind": "key", "op": "create-key", "needs": [], "after": [], "body": body})
+        pub = pgp_signed_block()
+        self.remote.return_value = {"status": 201, "enc": {}, "lost": [], "body": {
+            "keyId": K1_ID, "keyName": "k1", "keyType": "SENDER", "keyStatus": "ACTIVE", "publicKey": pub,
+            "rotateBy": "2027-12-22"}}
+        code, out, err = self.call("--write", "create", "k1")
+        self.assertEqual(code, 0, err)
+        payload = self.remote.call_args[0][3]
+        self.assertEqual((payload["method"], payload["path"]), ("POST", "/admin/v1/keys"))
+        self.assertEqual(payload["body"], {"projectId": "01HKNY9FQR83XA52QTV0ZTKT3E", **body})
+        self.assertNotIn("pub", payload)                               # no one-time secret in a key create
+        self.assertEqual((self.run_dir / "keys" / "k1.asc").read_text(), pub + "\n")
+        kid = load("cft_onboard", ONBOARD).pgp_key_id(pub)
+        self.assertIn(f"CFT 201 OK — ID {K1_ID}", out)
+        self.assertIn(f"pgpKeyId: {kid}", out)
+        self.assertIn(f"add its PGP key ID {kid} as a second Key Tag", out)
+        self.assertNotIn("BEGIN PGP", out)                             # the file, not the block, on screen
+        item = self.ids()["items"]["key:k1"]
+        self.assertEqual((item["id"], item["fields"]["publicKeyFile"]), (K1_ID, "keys/k1.asc"))
+        self.assertNotIn("publicKey", item["fields"])
+
+    def test_workflow_waits_for_the_creates_before_it(self):
+        self.add_step({"name": "wf2", "kind": "workflow", "op": "create-workflow", "needs": [],
+                       "after": ["app:gobiz (nea)", "key:k1"], "body": {"workflowName": "wf2"}})
+        self.set_ids({"app:gobiz (nea)": {"id": APP_ID}})
+        self.assert_refused(["--write", "create", "wf2"], "create or record these first: key:k1")
+        self.add_step({"name": "hook", "kind": "webhook", "op": "create-webhook", "needs": [], "body": {}})
+        self.assert_refused(["--write", "create", "hook"], "is a webhook: the Admin API create for it is not used")
+
+    def test_cft_errors_say_what_to_do(self):
+        for status, code, retry, text in ((422, "VALIDATION_FAILED", None, "checked the values and refused them"),
+                                          (429, "QUOTA_EXCEEDED", None, "100 applications, 50 workflows"),
+                                          (429, "RATE_LIMITED", "37", "50 calls per 2 minutes per source IP, all "
+                                                                      "endpoints): wait 37 s")):
+            self.set_ids({})
+            self.remote.return_value = {"status": status, "enc": {}, "lost": [], "retry_after": retry,
+                                        "body": {"code": code, "message": "m", "details": [
+                                            {"field": "rotateBy", "issue": "must be in the future"}]}}
+            rc, _, err = self.call("--write", "create", "nea")
+            self.assertEqual(rc, 3, err)
+            self.assertIn(text, err)
+            self.assertIn("rotateBy: must be in the future", err)
+
+    def test_app_create_without_its_one_time_secret_warns(self):
+        self.remote.return_value = {"status": 201, "enc": {}, "lost": [], "rate_left": "41",
+                                    "body": {"clientId": APP_ID, "appName": "nea"}}
+        code, out, err = self.call("--write", "create", "nea")
+        self.assertEqual(code, 0, err)
+        self.assertIn("CFT returned no clientSecret for 'nea'", err)
+        self.assertIn(f"CFT 201 OK — ID {APP_ID} (41 calls left in this 2-minute window)", out)
+
     def test_prod_refused_until_switched_on(self):
         self.assert_refused(["health"], "status is not 'active'", env="prod")
         with mock.patch.object(self.m, "skill_status", return_value="active"):
@@ -686,7 +874,7 @@ class CallGuards(Base):
 
     def test_blocked_waiting_and_unknown_steps_refused(self):
         self.assert_refused(["--write", "create", "blocked-app"], "blocked: GoBiz SSH key not given")
-        self.assert_refused(["--write", "create", "gobiz-to-nea-staging"], "record these IDs first: key:k1")
+        self.assert_refused(["--write", "create", "gobiz-to-nea-staging"], "create or record these first: key:k1")
         self.assert_refused(["--write", "create", "nope"], "no plan step named")
         self.assert_refused(["read-app", "not-an-id"], "26-character")
 
@@ -704,7 +892,7 @@ class CallGuards(Base):
         self.assertIn("appName: hsa - intranet", out)
         self.assertNotIn(SECRET, out + err)
         payload = self.remote.call_args[0][3]
-        self.assertEqual((payload["method"], payload["path"]), ("GET", f"/admin/applications/{APP_ID}"))
+        self.assertEqual((payload["method"], payload["path"]), ("GET", f"/admin/v1/applications/{APP_ID}"))
         saved = json.loads((self.run_dir / "existing" / f"app-{APP_ID}.json").read_text())
         self.assertEqual((saved["kind"], saved["id"], saved["fields"]["appType"]), ("app", APP_ID, "SFTP Client"))
         self.assertNotIn(SECRET, json.dumps(saved))
@@ -809,7 +997,7 @@ class CallGuards(Base):
 
     def test_token_refusal_reported_without_call(self):
         self.m.mint_token.side_effect = self.m.Refused("missing settings: CFT_STG_CLIENT_SECRET")
-        code, _, err = self.call("health")
+        code, _, err = self.call("read-app", APP_ID)
         self.assertEqual(code, 1)
         self.assertIn("CFT_STG_CLIENT_SECRET", err)
         self.remote.assert_not_called()
@@ -952,10 +1140,34 @@ ED_OTHER = "ssh-ed25519 " + base64.b64encode(struct.pack(">I", 11) + b"ssh-ed255
                                             + b"o" * 32).decode()
 
 
-def v4_key_packet() -> bytes:
+def v4_key_packet(created: int = 1765000000) -> bytes:
     """A complete RFC 4880 v4 public key packet body (RSA), so the key ID can be computed."""
     mpi = lambda b: struct.pack(">H", (len(b) - 1) * 8 + b[0].bit_length()) + b
-    return b"\x04" + struct.pack(">I", 1765000000) + b"\x01" + mpi(b"\xc3" + b"\x11" * 255) + mpi(b"\x01\x00\x01")
+    return b"\x04" + struct.pack(">I", created) + b"\x01" + mpi(b"\xc3" + b"\x11" * 255) + mpi(b"\x01\x00\x01")
+
+
+def pgp_signed_block(life=None, created=None, other_issuer=False) -> str:
+    """v4 key + user ID + one positive self-certification: hashed creation time (2) and key expiration time (9,
+    seconds after the key's creation), unhashed issuer (16). other_issuer: someone else's certification."""
+    created = created or 1765000000
+    body = v4_key_packet(created)
+    fpr = hashlib.sha1(b"\x99" + struct.pack(">H", len(body)) + body).digest()
+    sub = lambda t, d: bytes([len(d) + 1, t]) + d
+    hashed = sub(2, struct.pack(">I", created)) + (sub(9, struct.pack(">I", life)) if life else b"")
+    unhashed = sub(16, b"\x22" * 8 if other_issuer else fpr[-8:])
+    sig = (bytes([4, 0x13, 1, 8]) + struct.pack(">H", len(hashed)) + hashed + struct.pack(">H", len(unhashed))
+           + unhashed + b"\xab\xcd" + struct.pack(">H", 8) + b"\x01")
+    uid = b"GoBusiness Staging"
+    data = (b"\x99" + struct.pack(">H", len(body)) + body + bytes([0xB4, len(uid)]) + uid
+            + b"\x89" + struct.pack(">H", len(sig)) + sig)
+    b64 = base64.b64encode(data).decode()
+    return ("-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n" + "\n".join(b64[i:i + 64] for i in range(0, len(b64), 64))
+            + "\n=ab12\n-----END PGP PUBLIC KEY BLOCK-----")
+
+
+def days_from_now(days: int) -> int:
+    import time
+    return int(time.time()) + days * 86400
 
 
 def pgp_v4_block() -> str:
@@ -1038,7 +1250,7 @@ class Reconcile(Base):
         self.assertTrue(any("SFTP connection stops" in e for e in opts["replace"]["side_effects"]))
         par = opts["parallel"]["side_effects"]
         self.assertIn("nea-https", opts["parallel"]["label"])
-        self.assertTrue(any("50 application slots" in e for e in par))
+        self.assertTrue(any("100 application slots" in e for e in par))
         self.assertTrue(any("Named like a team of the agency: `nea-https`, workflows `gobiz-to-nea-https-stg`, "
                             "webhook `nea-https-staging-webhook`" in e for e in par))
         self.assertTrue(any("copies every NEA file into every folder under NEA" in e for e in par))
@@ -1187,7 +1399,7 @@ class Reconcile(Base):
         self.assertIn("second channel already in CFT: `nea-https`", " ".join(rec["kinds"]))
         items = self.items()
         self.assertEqual((items["app:nea-https"]["id"], items["workflow:gobiz-to-nea-https-stg"]["id"]), (chan_id, wf_id))
-        self.assertTrue(all(s.get("existing") for s in self.plan_json()["steps"]))
+        self.assertEqual([s["name"] for s in self.plan_json()["steps"] if not s.get("existing")], [])
         self.assertNotIn("Other", [r[0] for r in rec["rows"]])
         self.assertNotIn("Create the second-channel app", "\n".join(rec["next"]))
 
@@ -1222,9 +1434,11 @@ class Reconcile(Base):
         key_q = next(x for x in rec["questions"] if x["id"] == "agency_key")
         self.assertIn(kid, key_q["ask"])
         self.assertNotIn("key:cft-uses-this-key-to-encrypt-files-from-gobiz-via-cft-to-nea", self.items())
-        step5a = next(m for m in self.plan_json()["manual"] if m["guide"] == "Step 5a")
-        self.assertIn(new_key, step5a["values"])
-        self.assertIn(f"PGP key ID `{kid}`", step5a["what"])
+        two = next(s for s in self.plan_json()["steps"] if s["name"] == new_key)   # KEY 2 is a create now
+        self.assertEqual((two["kind"], two["body"]["keyType"], two.get("existing")), ("key", "RECEIVER", None))
+        self.assertIn(kid, two["body"]["keyTags"])
+        opt = next(o for o in key_q["options"] if o["key"] == "new")
+        self.assertTrue(any("The agent creates it through the Admin API" in e for e in opt["side_effects"]))
         self.assertNotIn(kid[-8:].lower(), json.dumps(rec["decisions"]["names"]))   # key ID only in the tags
 
     def test_already_onboarded_reuses_everything(self):
@@ -1707,6 +1921,21 @@ class KeyHelpers(unittest.TestCase):
                                            "-----END PGP PUBLIC KEY BLOCK-----"), want)
         self.assertIsNone(self.m.pgp_key_id(pgp_block()))               # truncated packet: no ID, no crash
 
+    def test_pgp_key_info_reads_the_self_signature_expiry(self):
+        from datetime import datetime, timezone
+        day = lambda ts: datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d")
+        info = self.m.pgp_key_info(pgp_signed_block(life=365 * 86400))
+        self.assertEqual(info, {"key_id": self.m.pgp_key_id(pgp_signed_block()), "created": day(1765000000),
+                                "expires": day(1765000000 + 365 * 86400)})
+        self.assertIsNone(self.m.pgp_key_info(pgp_signed_block())["expires"])                     # no subpacket 9
+        self.assertIsNone(self.m.pgp_key_info(pgp_signed_block(life=86400, other_issuer=True))["expires"])  # not self
+        self.assertEqual(self.m.pgp_key_info(pgp_block()), {})
+
+    def test_add_months_cuts_to_the_month_end(self):
+        self.assertEqual(self.m.add_months("2028-02-29", 12), "2029-02-28")
+        self.assertEqual(self.m.add_months("2026-01-31", 1), "2026-02-28")
+        self.assertEqual(self.m.add_months("2026-12-22", 1), "2027-01-22")
+
 
 EVIDENCE = SCRIPTS / "cft_evidence.py"
 EV_COMMENT = ROOT / ".github" / "skills" / "qa-evidence-comment" / "scripts" / "evidence_comment.py"
@@ -1734,7 +1963,7 @@ class Evidence(Base):
         return p
 
     def capture(self, body: str, eid="V7-sftp-upload", *extra):
-        return self.evidence("capture", str(self.run_dir), "--row", "7", "--id", eid, "--title", "SFTP upload",
+        return self.evidence("capture", str(self.run_dir), "--row", "8", "--id", eid, "--title", "SFTP upload",
                              "--secret-file", str(self.secret), *extra, "--", "bash", str(self.script(body)))
 
     def log(self) -> dict:
@@ -1794,7 +2023,7 @@ class Evidence(Base):
             self.assertIn(kept, txt)
         self.assertNotIn("up  0%", txt)                                   # \r overwrote the progress line
         it = self.log()["items"][0]
-        self.assertEqual((it["row"], it["exit"], it["kind"], it["timed"]), (7, 3, "terminal", True))
+        self.assertEqual((it["row"], it["exit"], it["kind"], it["timed"]), (8, 3, "terminal", True))
         self.assertTrue(it["step"].startswith("Step 8: Test the connection"))
         for kind in ("secret-file", "secret", "email", "nric", "private-key", "key-block-line", "kms-ciphertext", "token"):
             self.assertIn(kind, it["redacted"])
@@ -1816,8 +2045,8 @@ class Evidence(Base):
         self.assertEqual(r.returncode, 2)
         self.assertIn("never overwritten", r.stderr)
         r = self.evidence("capture", str(self.run_dir), "--row", "99", "--id", "V99-x", "--title", "x", "--", "true")
-        self.assertIn("the plan has rows 1..9", r.stderr)
-        r = self.evidence("capture", str(self.run_dir), "--row", "7", "--id", "bad id", "--title", "x", "--", "true")
+        self.assertIn("the plan has rows 1..10", r.stderr)
+        r = self.evidence("capture", str(self.run_dir), "--row", "8", "--id", "bad id", "--title", "x", "--", "true")
         self.assertIn("letters, digits", r.stderr)
 
     def test_render_shows_blurred_chips_not_values_and_a_replay(self):
@@ -1830,7 +2059,7 @@ class Evidence(Base):
         self.assertIn("PARTLY VERIFIED · SFTP upload", still)
         self.assertIn("<span class='rk'>secret-file</span>", still)
         self.assertIn("<div class='hl'>Uploading test.pdf.pgp</div>", still)
-        self.assertIn("Plan row #7", still)
+        self.assertIn("Plan row #8", still)
         self.assertIn("function start()", replay)
         self.assertIn("end of capture", replay)
         self.assertNotIn("hunter2", still + replay)
@@ -1839,7 +2068,7 @@ class Evidence(Base):
     def test_import_has_no_replay(self):
         src = self.dir / "earlier.txt"
         src.write_text("sftp> put test.pdf.pgp\nUploading test.pdf.pgp\nAQICA" + "x" * 50 + "\n")
-        r = self.evidence("import", str(self.run_dir), "--row", "7", "--id", "V7-imported", "--title", "earlier",
+        r = self.evidence("import", str(self.run_dir), "--row", "8", "--id", "V7-imported", "--title", "earlier",
                           "--from", str(src), "--at", "2026-12-17T07:51:00Z")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.evidence("render", str(self.run_dir), "--id", "V7-imported", "--verdict", "pass",
@@ -1876,8 +2105,8 @@ class Evidence(Base):
         self.assertEqual(r.returncode, 0, r.stderr)
         m = json.loads((self.ev / "jira-comment.json").read_text())
         case = m["acs"][0]["cases"][0]
-        self.assertEqual((m["acs"][0]["id"], case["phase"], case["result"], m["verdict"]), ("Row 7", "CHECK", "PASS", "PASS"))
-        self.assertIn("partly verified: row 7 (Upload listed; portal Logs open)", m["verdict_note"])
+        self.assertEqual((m["acs"][0]["id"], case["phase"], case["result"], m["verdict"]), ("Row 8", "CHECK", "PASS", "PASS"))
+        self.assertIn("partly verified: row 8 (Upload listed; portal Logs open)", m["verdict_note"])
         self.assertEqual([e["file"] for e in case["evidence"]], ["V7-sftp-upload.png"])   # never .cast/.txt/.html
         mf = str(self.ev / "jira-comment.json")
         ec = [sys.executable, "-B", str(EV_COMMENT)]
@@ -1888,10 +2117,10 @@ class Evidence(Base):
         Path(mf + ".audit.json").write_text(json.dumps(audit))
         r = subprocess.run(ec + ["render", "--manifest", mf, "--art", str(self.ev)], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("Row 7 · Verification · SFTP upload", r.stdout)
+        self.assertIn("Row 8 · Verification · SFTP upload", r.stdout)
         rep = JobSettingsAndReport.report(self)
         self.assertIn("## Evidence (verification log)", rep)
-        self.assertIn("| #7 | `V7-sftp-upload` SFTP upload | Upload listed; portal Logs open | partly verified | "
+        self.assertIn("| #8 | `V7-sftp-upload` SFTP upload | Upload listed; portal Logs open | partly verified | "
                       "`V7-sftp-upload.png` |", rep)
 
     def test_report_without_evidence_says_how_to_record_it(self):

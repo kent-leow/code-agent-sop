@@ -9,7 +9,8 @@
         deletes the temp folder -> <run>/handover/<zip> (0600) + <run>/handover/handover.json (no secrets).
         The password: 10 letters and digits -> <key folder>/zip-password.<zip without .zip>.txt (0600)
         [+ the clipboard]. A zip already there is kept unless --force (refused once it is attached to Jira).
-        --agency-key-file: the agency's PGP public key (portal KEY of agency-to-GoBiz files), when the form has it.
+        --agency-key-file: the public key the agency encrypts its files to GoBiz with (KEY 3), when the form asks for
+        agency-to-GoBiz encryption; default <run>/keys/<KEY 3 name>.asc, saved by its create (cft_call.py).
   attach <run> --issue KEY [--update] [--accept-open REASON]
         Gate first (no network): every Step 8 check that can be done before the hand-over (cft_evidence.py `checks`:
         the GoBiz upload, the portal Logs) must be verified by evidence that covers it with verdict pass; one open
@@ -190,12 +191,14 @@ def cmd_build(a):
             "a new one with a new password", 2)
     key_src = None
     if spec["key_file"]:
-        if not a.agency_key_file:
-            die(f"the zip needs {spec['key_file']} (the agency's public key, portal → Keys → "
-                f"`{n['key_agency_to_gobiz_decrypt']}`): give --agency-key-file", 2)
-        key_src = Path(a.agency_key_file).read_bytes()
+        saved = run / "keys" / f"{n['key_agency_to_gobiz_decrypt']}.asc"       # cft_call.py create of KEY 3
+        key_path = Path(a.agency_key_file) if a.agency_key_file else saved if saved.exists() else None
+        if key_path is None:
+            die(f"the zip needs {spec['key_file']} (KEY 3's public key, portal → Keys → "
+                f"`{n['key_agency_to_gobiz_decrypt']}`; not in {saved}): give --agency-key-file", 2)
+        key_src = key_path.read_bytes()
         if b"BEGIN PGP PUBLIC KEY BLOCK" not in key_src:
-            die(f"{a.agency_key_file} is not an ASCII-armoured PGP public key", 2)
+            die(f"{key_path} is not an ASCII-armoured PGP public key", 2)
     secret, key_dir = decrypt(run, *spec["secret"])
     text = credentials_text(spec, items, secret)
     pw = "".join(rnd.choice(ALNUM) for _ in range(PW_LEN))
