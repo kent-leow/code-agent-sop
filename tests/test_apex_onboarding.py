@@ -158,8 +158,10 @@ class CheckTests(Base):
         self.assertEqual([e["type"] for e in r["endpoints"]], ["CREATE_APPLICATION", "VALIDATION", "STATUS_UPDATE"])
         self.assertEqual(r["na"], ["Pre-populate"])
         self.assertEqual(r["headers"], ["X-Api-Key"])
-        self.assertTrue(any("'Host'" in o for o in r["open_items"]))
-        self.assertTrue(any("'Accept'" in o for o in r["open_items"]))
+        self.assertFalse(any("'Host'" in o or "'Accept'" in o for o in r["open_items"]),
+                         "standard headers are a note, not a question")
+        self.assertTrue(any("'Host'" in w and "not added" in w for w in r["warnings"]))
+        self.assertTrue(any("'Accept'" in w for w in r["warnings"]))
 
     def test_never_stores_header_value_or_email(self):
         self.check(CARD_GOBIZ)
@@ -227,22 +229,17 @@ class ReconcileTests(Base):
         self.assertEqual(code, 0)
         self.assertIn("Create the licence in OP first", out)
 
-    def test_new_endpoints_backend_question_then_record(self):
+    def test_new_endpoints_default_new_interceptor_then_record(self):
         self.check(CARD_GOBIZ)
         self.reconcile(self.gobiz_siblings())
         rec = self.rec()
         self.assertEqual(rec["change_type"], "new-endpoints")
         self.assertEqual(rec["pattern"], "id_action", "card URL has the licence ID → sibling 1600 pattern")
-        self.assertEqual([q["id"] for q in rec["questions"]], ["header:X-Api-Key"])
-        self.assertEqual(json.loads((self.run_dir / "op-rows.json").read_text()), [], "no JSON while undecided")
-        code, _, err = run_cli("plan", self.run_dir)
-        self.assertEqual(code, 2)
-        self.assertIn("open questions", err)
-
-        self.reconcile(self.gobiz_siblings(), "--answer", "header:X-Api-Key=new")
-        rec = self.rec()
+        self.assertEqual(rec["questions"], [], "a new interceptor is the default: no question")
         ic = rec["interceptors"][0]
-        self.assertEqual((ic["status"], ic["name"]), ("new", "AGYX_WP-X-API-KEY"))
+        self.assertEqual((ic["status"], ic["name"], ic.get("default")), ("new", "AGYX_WP-X-API-KEY", True))
+        self.assertTrue(any("reuse one" in w and "AGYX_X-X-API-KEY" in w for w in rec["warnings"]))
+        self.assertIn("header sent is the first value", (self.run_dir / "reconcile.md").read_text())
         self.assertEqual(ic["arguments"], "X-Api-Key, ${MOLB_APEX_AGYX_WP_X_API_KEY}")
         self.assertEqual(rec["base_path"]["status"], "needs-input")
         rows = json.loads((self.run_dir / "op-rows.json").read_text())
@@ -341,10 +338,10 @@ class VerifyAndProgressTests(Base):
         self.assertEqual(code, 0, err)
         return gw
 
-    def verify(self, rows):
+    def verify(self, rows, *extra):
         p = self.tmp / f"verify-{len(list(self.tmp.glob('verify-*.csv')))}.csv"
         write_csv(p, [dict(zip(self.VCOLS, r)) for r in rows], self.VCOLS)
-        return run_cli("verify", self.run_dir, p)
+        return run_cli("verify", self.run_dir, p, *extra)
 
     def test_verdicts_and_auto_close(self):
         gw = self.setup_plan()
@@ -386,14 +383,209 @@ class VerifyAndProgressTests(Base):
         code, _, err = run_cli("done", self.run_dir, "--row", ids.index("verify-config") + 1)
         self.assertEqual(code, 2)
         self.assertIn("closed by `verify`", err)
-        code, _, err = run_cli("done", self.run_dir, "--row", ids.index("hand-back") + 1)
-        self.assertEqual(code, 2)
-        self.assertIn("waits for other rows", err)
         code, _, err = run_cli("done", self.run_dir, "--row", 1, "--skip")
         self.assertEqual(code, 2)
         code, out, _ = run_cli("done", self.run_dir, "--row", 1, "--note", "subscribed")
         self.assertEqual(code, 0)
         self.assertIn("-> done", out)
+        self.assertNotIn("## Plan (in order)", out, "done prints the brief view")
+
+    def test_done_early_is_noted_and_several_rows(self):
+        self.setup_plan()
+        plan = json.loads((self.run_dir / "run-plan.json").read_text())
+        ids = [r["id"] for r in plan["rows"]]
+        code, out, err = run_cli("done", self.run_dir, "--row", ids.index("hand-back") + 1, "--note", "comment 1")
+        self.assertEqual(code, 0, err)
+        self.assertIn("marked done before", err)
+        marks = json.loads((self.run_dir / "progress.json").read_text())
+        self.assertIn("done before #", marks["hand-back"]["note"])
+        code, out, err = run_cli("done", self.run_dir, "--row", 1, 2, "--note", "both")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.count("-> done"), 2)
+        code, out, _ = run_cli("status", self.run_dir, "--brief")
+        self.assertIn("## Progress", out)
+        self.assertNotIn("## Plan (in order)", out)
+        code, out, _ = run_cli("status", self.run_dir)
+        self.assertIn("## Plan (in order)", out)
+
+    def test_backend_url_split_kept_and_routed_agency_error(self):
+        """Backend card URLs; OP already has a base path that holds part of the backend path. Once the APEX
+        backend base URL is recorded, that split composes the expected URL: kept, no question; verify judges by
+        the composed URL; an agency 5xx proven by the APEX trace is ROUTED and closes the test row."""
+        self.check(CARD_GOBIZ)
+        own_base = "/agy/wp/gobiz/v1/2001"
+        rows = [state_row("own", 2001, base=own_base, name="Widget Permit"),
+                state_row("agency", 1600, base="/agy/x/gobiz/v1", t="CREATE_APPLICATION", path="/1600/create"),
+                state_row("ic", 1600, t="CREATE_APPLICATION",
+                          ic=("AGYX_X-X-API-KEY", "AddFixedValue", "X-API-Key, ${MOLB_APEX_AGYX_X_X_API_KEY}"))]
+        self.reconcile(rows)
+        self.assertEqual(self.rec()["base_path"]["status"], "done-unverified")
+        code, _, err = run_cli("record", self.run_dir, "--gateway-path", "/agy/wp")
+        self.assertEqual(code, 0, err)
+        q = self.rec()["questions"]
+        self.assertEqual([x["id"] for x in q], ["base_path"], "backend prefix in OP but not recorded: ask")
+        self.assertIn("--backend-base-url", q[0]["ask"])
+        code, _, err = run_cli("record", self.run_dir, "--backend-base-url", "https://api.agy.example")
+        self.assertEqual(code, 0, err)
+        rec = self.rec()
+        self.assertEqual(rec["questions"], [])
+        self.assertEqual((rec["base_path"]["status"], rec["base_path"]["expected"]), ("done", own_base))
+        self.assertEqual([e["expected"]["apex_cloud_api_url_path"] for e in rec["endpoints"]],
+                         ["/create", "/validate", "/statusUpdate"])
+        self.assertEqual(rec["endpoints"][0]["expected_url"], GW + "/agy/wp/gobiz/v1/2001/create")
+        code, _, err = run_cli("plan", self.run_dir)
+        self.assertEqual(code, 0, err)
+        self.assertIn("| servers[0].url / Backend base URL | https://api.agy.example |",
+                      (self.run_dir / "run-plan.md").read_text(), "the recorded backend base URL")
+
+        ic = "AGYX_WP-X-API-KEY"
+        alt = "/agy/wp/gobiz/v1"   # another split of the same URLs: base path + /2001/<action>
+        lic = ["lic", "", GW, alt, "true", "", ""]
+        apis = [["api", t, "POST", "APEX", "true", "/2001/" + p, ic]
+                for t, p in (("CREATE_APPLICATION", "create"), ("VALIDATION", "validate"),
+                             ("STATUS_UPDATE", "statusUpdate"))]
+        logs = [["log", "CREATE_APPLICATION", GW + alt + "/2001/create", "500", "2026-01-01T00:00:00Z", "{}", ""],
+                ["log", "VALIDATION", GW + alt + "/2001/validate", "422", "2026-01-01T00:00:01Z", "{}", ""],
+                ["log", "STATUS_UPDATE", GW + alt + "/2001/statusUpdate", "200", "2026-01-01T00:00:02Z", "{}", ""]]
+        code, out, _ = self.verify([lic, *apis, *logs])
+        ver = json.loads((self.run_dir / "verify" / "verify-1.json").read_text())
+        self.assertTrue(ver["config_ok"], ver)
+        self.assertEqual([e["verdict"] for e in ver["endpoints"]], ["UNCLEAR", "PASS", "PASS"])
+        self.assertIn("investigate-apex", out)
+        code, out, _ = self.verify([lic, *apis, *logs], "--routed", "CREATE_APPLICATION=corr abc: agency 500")
+        ver = json.loads((self.run_dir / "verify" / "verify-2.json").read_text())
+        self.assertEqual(ver["endpoints"][0]["verdict"], "ROUTED")
+        self.assertTrue(ver["all_routed"] and not ver["all_pass"])
+        self.assertIn("ROUTED (agency errors: CREATE_APPLICATION 500)", out)
+        plan = json.loads((self.run_dir / "run-plan.json").read_text())
+        rows_now = ao.progress_rows(self.run_dir, plan)
+        self.assertEqual(next(r for r in rows_now if r["id"] == "conn-test")["state"], "done")
+        code, out, _ = self.verify([lic, *apis, *logs])   # kept for the same call
+        self.assertIn("ROUTED", out)
+        bad = [["api", "CREATE_APPLICATION", "POST", "APEX", "true", "/create", ic], *apis[1:]]
+        code, out, _ = self.verify([lic, *bad])
+        self.assertIn("OP calls …/agy/wp/gobiz/v1/create ≠ …/agy/wp/gobiz/v1/2001/create", out)
+
+
+# APIs exposed by GoBiz (agency -> GoBiz): Confluence BIZSG "Status push onboarding guide for Devs" + its included
+# page "Granting Agencies access to Gobiz exposed APIs". Shape follows the Paws-created Status Push cards.
+CARD_STATUS_PUSH = """MOLBLT-4 — [APEX][STG] Widget Permit (WP) (ID 2001) — Status Push onboarding
+Type: Task · Status: To Do · Assignee: Someone
+Labels: apex-onboarding
+
+=== Description ===
+| Field | Value |
+| Licence ID | 2001 |
+| Environment | Non-Production (Staging) |
+| APIs onboarding to | APIs Exposed by GoBiz (Status Push, Licence Create Push, Licence Auto Renewal) |
+| APIs exposed by GoBiz selected | {exposed} |
+| Calling zone | {zone} |
+| APEX Organization ID ({zone} Zone) | {org} |
+| APEX Application ID ({zone} Zone) | {app} |
+| APEX {other} Org / App ID | Not provided |
+| Static HTTP headers | Not provided |
+| Endpoint URLs (APIs exposed to GoBiz) | Not provided in this submission |
+## Tech Notes
+| Step | Status | Remarks |
+| Step 1: APEX configuration | To Do | Agency calls GoBiz from APEX {zone} Zone |
+| Step 2: Configure endpoint URLs in OP | N.A. | No agency endpoints |
+| Step 4: Onboard Status Push / Licence Create Push | To Do | Status Push |
+"""
+APP_ID = "00000000-0000-4000-8000-000000000001"
+
+
+def sp_card(zone="Internet", org="[GVT] Agy Org", app=APP_ID, exposed="Status Push"):
+    return CARD_STATUS_PUSH.format(zone=zone, other="Intranet" if zone == "Internet" else "Internet",
+                                   org=org, app=app, exposed=exposed)
+
+
+class GobizExposedTests(Base):
+    def plan_rows(self, *own_rows):
+        self.reconcile([state_row("own", 2001, name="Widget Permit"), *own_rows])
+        code, out, err = run_cli("plan", self.run_dir)
+        self.assertEqual(code, 0, err)
+        plan = json.loads((self.run_dir / "run-plan.json").read_text())
+        return {r["id"]: r for r in ao.progress_rows(self.run_dir, plan)}, out
+
+    def test_card_reads_org_app_and_calling_zone(self):
+        code, out, err = self.check(sp_card())
+        self.assertEqual(code, 0, err)
+        r = self.req()
+        self.assertEqual((r["org_id"], r["app_id"], r["calling_zone"]), ("[GVT] Agy Org", APP_ID, "Internet"))
+        self.assertEqual(r["inbound_setup"], "AgencyInternet-GobizInternet")
+        self.assertEqual(r["gobiz_apis"], ["molb-l1t-status-push"])
+        self.assertTrue(r["status_push"])
+        self.assertIn("AgencyInternet-GobizInternet", out)
+
+    def test_status_push_internet_plan(self):
+        self.check(sp_card())
+        rows, out = self.plan_rows()
+        self.assertEqual(self.rec()["change_type"], "status-push-only")
+        grant = rows["sp-grant"]
+        self.assertEqual(grant["state"], "ready", "org and zone are on the card: not blocked")
+        f = dict(map(tuple, grant["fields"]))
+        self.assertIn("Staging · Internet", f["Portal banner \"You are currently on\""])
+        self.assertIn("molb-l1t-status-push", f["Where"])
+        self.assertIn("Grant access to organization", f["Where"])
+        self.assertIn("[GVT] Agy Org", f["Org"])
+        self.assertIn("internet", f["Org"])
+        self.assertIn("View by Organizations", f["Check"])
+        share = dict(map(tuple, rows["sp-share"]["fields"]))
+        self.assertIn("manager or authorised person", share["How"])
+        agency = dict(map(tuple, rows["sp-agency"]["fields"]))
+        self.assertIn(APP_ID, agency["Check"])
+        self.assertIn("View by Applications", agency["Check"])
+        self.assertIn("step-3-test-apex-connection", agency["Test"])
+        self.assertEqual(rows["sp-agency"]["after"], ["sp-grant", "sp-share"],
+                         "ask the agency to subscribe only after the key is shared")
+        self.assertNotIn("sp-decom", rows)
+        self.assertEqual(rows["hand-back"]["after"], ["sp-agency"])
+
+    def test_intranet_setup_grants_intranet_org_in_intranet_portal(self):
+        self.check(sp_card(zone="Intranet", org="Agy Intranet Org"))
+        r = self.req()
+        self.assertEqual((r["calling_zone"], r["inbound_setup"]),
+                         ("Intranet", "AgencyIntranet-GobizIntranet-GobizInternet"))
+        rows, _ = self.plan_rows()
+        f = dict(map(tuple, rows["sp-grant"]["fields"]))
+        self.assertIn("Staging · Intranet", f["Portal banner \"You are currently on\""])
+        self.assertIn("Agy Intranet Org", f["Org"])
+        self.assertIn("intranet", f["Org"])
+
+    def test_no_org_on_card_blocks_the_grant(self):
+        self.check(sp_card(org="Not provided"))
+        self.assertIsNone(self.req()["org_id"])
+        rows, _ = self.plan_rows()
+        self.assertEqual(rows["sp-grant"]["state"], "blocked")
+
+    def test_other_gobiz_apis_get_the_grant_only(self):
+        code, out, err = self.check(sp_card(exposed="Status Push, Licence Create Push"))
+        self.assertEqual(code, 0, err)
+        r = self.req()
+        self.assertEqual(r["gobiz_apis"], ["molb-l1t-status-push", "molb-l1t-licence-create-push"])
+        self.assertTrue(any("molb-l1t-licence-create-push" in o and "grant" in o for o in r["open_items"]))
+        rows, _ = self.plan_rows()
+        f = dict(map(tuple, rows["sp-grant"]["fields"]))
+        self.assertIn("molb-l1t-licence-create-push", f["Where"])
+        self.assertIn("molb-l1t-licence-create-push", rows["sp-grant"]["title"])
+
+    def test_create_push_only_has_no_key_rows(self):
+        code, _, err = self.check(sp_card(exposed="Licence Create Push"))
+        self.assertEqual(code, 0, err)
+        self.assertFalse(self.req()["status_push"])
+        rows, _ = self.plan_rows()
+        self.assertEqual(self.rec()["change_type"], "gobiz-apis-only")
+        self.assertIn("sp-grant", rows)
+        self.assertNotIn("sp-key", rows)
+        self.assertEqual(rows["sp-agency"]["after"], ["sp-grant"])
+
+    def test_migration_off_status_update_mentions_dynamodb(self):
+        self.check(sp_card())
+        rows, _ = self.plan_rows(state_row("own", 2001, name="Widget Permit", t="STATUS_UPDATE", path="/su"))
+        f = dict(map(tuple, rows["sp-decom"]["fields"]))
+        self.assertIn("DynamoDB", f["DynamoDB"])
+        self.assertIn("shared", f["DynamoDB"])
+        self.assertIn("go-live", f["When"])
 
 
 if __name__ == "__main__":

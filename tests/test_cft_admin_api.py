@@ -554,6 +554,11 @@ class JobSettingsAndReport(Base):
         self.assertIn("#8 Step 8: Test the connection and a file transfer with the agency (after #1, #2, #3, #4, #7)", st)
         self.assertIn("| 7 | ⏳ waiting | 👤 check portal → 🤖 create | Step 7 + 7a |", st)
         self.assertIn("| after #1, #2, #3, #4, #5, #6 |", st)
+        brief = self.onboard("status", str(self.run_dir), "--brief")
+        self.assertEqual(brief.returncode, 0, brief.stderr)
+        self.assertIn("| 👉 Now | #1 Create app `gobiz (nea)` — needs your portal check", brief.stdout)
+        self.assertIn("## How to do it (the steps to do now)", brief.stdout)
+        self.assertNotIn("## Plan (in order)", brief.stdout)
 
         out = self.record("gobiz (nea)", APP_ID).stdout          # record refreshes the progress
         self.assertIn("| ✅ Done | #1 Reuse app `gobiz (nea)` |", out)

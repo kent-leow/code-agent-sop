@@ -13,9 +13,10 @@ Subcommands (problems -> one `field: reason` line each on stderr; exit 0 ok · 1
   record <DIR> --name NAME --id ID [--kind app|workflow|key|webhook]
         Records an ID made by a person in the portal (webhooks; an app, key or workflow already there) into DIR/ids.json,
         then refreshes the progress in DIR/run-plan.md.
-  status <DIR>
+  status <DIR> [--brief]
         Where the run is: every plan row with its status (done, now, ready, waiting for which rows, blocked) and
         what it still needs, plus a Done / Now / Also ready / Waiting / Blocked summary -> stdout + DIR/run-plan.md.
+        --brief: the summary and the forms to do now only (no plan table).
   done <DIR> --row N [--skip --note TEXT] [--undo]
         Marks a person's step that has no ID to record (test, merge request, hand-over, portal edit) as done or
         skipped -> DIR/progress.json. Rows with IDs are done by `record` or a create only.
@@ -1319,9 +1320,10 @@ def progress_markdown(plan, ids=None, marks=None, details="active") -> list:
             lines.append(f"| {label} | " + " · ".join(f"#{r['n']} {row_title(r)}{extra(r)}" for r in rs) + " |")
     if not now and len(fin) < len(rows):
         lines.append("| 👉 Now | nothing can start: clear the blocked steps first |")
-    lines += ["", "## Plan (in order)", "", WHO_LEGEND, "",
-              "| # | Status | Who | Guide | Action | Still needed |", "|---|---|---|---|---|---|"]
-    for r in rows:
+    if details != "brief":
+        lines += ["", "## Plan (in order)", "", WHO_LEGEND, "",
+                  "| # | Status | Who | Guide | Action | Still needed |", "|---|---|---|---|---|---|"]
+    for r in (rows if details != "brief" else []):
         st = r["state"]
         text = STATE_TEXT[st].format(k=len(r.get("manual", {}).get("record", [])) - len(r.get("left", [])),
                                      t=len(r.get("manual", {}).get("record", [])))
@@ -1346,9 +1348,11 @@ def progress_markdown(plan, ids=None, marks=None, details="active") -> list:
     show = [r for r in rows if r["state"] not in FINISHED and (details == "all" or r["state"] in ACTIVE)
             and open_forms(r)]
     if show:
-        lines += ["", "## How to do it" + (" (the steps to do now)" if details == "active" else ""), ""]
+        lines += ["", "## How to do it" + (" (the steps to do now)" if details != "all" else ""), ""]
         for r in show:
             lines += forms_markdown(r, items)
+    if details == "brief":
+        lines += ["", "(full plan table: `cft_onboard.py status RUN`; file: run-plan.md)"]
     return lines
 
 
@@ -1361,17 +1365,18 @@ def write_portal_files(run: Path, req, rec=None):
         f.write_text(pgp if pgp.endswith("\n") else pgp + "\n")
 
 
-def refresh_plan_md(run: Path, req, plan, ids) -> str:
-    """Rewrite run-plan.md with the current progress; returns the progress Markdown (summary + table)."""
+def refresh_plan_md(run: Path, req, plan, ids, details="active") -> str:
+    """Rewrite run-plan.md with the current progress; returns the progress Markdown (summary + table; `brief`:
+    summary + the forms to do now)."""
     rec, marks = load_rec(run), load_marks(run)
     (run / "run-plan.md").write_text(plan_markdown(req, plan, ids, rec, marks))
-    return "\n".join(progress_markdown(plan, ids, marks)) + "\n"
+    return "\n".join(progress_markdown(plan, ids, marks, details=details)) + "\n"
 
 
 def cmd_status(a):
     run = Path(a.run)
     req, plan, ids = run_files(run)
-    print(refresh_plan_md(run, req, plan, ids), end="")
+    print(refresh_plan_md(run, req, plan, ids, "brief" if getattr(a, "brief", False) else "active"), end="")
 
 
 def cmd_done(a):
@@ -2684,6 +2689,7 @@ def main(argv=None):
 
     p = sub.add_parser("status", help="where the run is: done, now, next, waiting -> stdout + run-plan.md")
     p.add_argument("run")
+    p.add_argument("--brief", action="store_true", help="summary + the forms to do now (no plan table)")
     p.set_defaults(fn=cmd_status)
 
     p = sub.add_parser("done", help="mark a person's step without an ID (test, merge request, hand-over) done")

@@ -12,24 +12,28 @@ Subcommands (problems -> one `field: reason` line each on stderr; exit 0 ok · 1
         `verify` (the licence, its API rows, the newest connectivity-test call logs).
   reconcile RUN <op-state.csv> [--answer QUESTION=OPTION]... [--set interceptor:<Header>=NAME]...
         Mandatory before a plan. Compares the card with the OP rows fetched this run -> change type
-        (new-licence · new-endpoints · update · already-configured), per endpoint create / update / done with the
+        (new-licence · new-endpoints · update · already-configured · status-push-only · gobiz-apis-only), per endpoint create / update / done with the
         evidence, licence base path, interceptors, the open questions with their side effects, the OP rows to
         create or update -> RUN/reconcile.json + RUN/reconcile.md + RUN/op-rows.json. Answers and names are kept.
-  record RUN [--gateway-path PATH] [--agency-base-url URL]
-        Records a value a person read in the APEX portal (the gateway path of the API made in APEX), then re-runs
-        reconcile on the same CSV and rewrites the plan.
+  record RUN [--gateway-path PATH] [--agency-base-url URL] [--backend-base-url URL]
+        Records values a person read in the APEX portal (the gateway path of the API made in APEX; the backend
+        base URL APEX calls when it is not the one the plan proposed), then re-runs reconcile on the same CSV and
+        rewrites the plan.
   plan RUN
         reconcile.json (no open question) -> RUN/run-plan.json + RUN/run-plan.md: one ordered list of steps,
         mapped to the card's Tech Notes steps, saying who does each (agent / person).
-  status RUN
-        Progress view: Done / Now / Also ready / Waiting / Blocked summary, the plan table, how to do the steps
-        to do now -> stdout + RUN/run-plan.md.
-  done RUN --row N [--skip --note TEXT] [--undo]
-        Marks a person's step done or skipped. Rows closed by `record` or `verify` cannot be marked by hand.
-  verify RUN <op-verify.csv>
-        After a person changed OP rows or ran the OP connectivity test: config per endpoint and the newest
-        call log per endpoint -> PASS / FAIL with the action -> RUN/verify/verify-<n>.json; closes the config
-        and test rows when everything passes.
+  status RUN [--brief]
+        Progress view: Done / Now / Also ready / Waiting / Blocked summary, the plan table (not with --brief),
+        how to do the steps to do now -> stdout + RUN/run-plan.md.
+  done RUN --row N [N...] [--skip --note TEXT] [--undo]
+        Marks person steps done or skipped (a row done before the rows it waits for is noted, not refused).
+        Rows closed by `record` or `verify` cannot be marked by hand.
+  verify RUN <op-verify.csv> [--routed TYPE=EVIDENCE]...
+        After a person changed OP rows or ran the OP connectivity test: config per endpoint (by the URL OP calls:
+        any base path / API path split that gives the expected URL is fine) and the newest call log per endpoint
+        -> PASS / ROUTED / FAIL / UNCLEAR with the action -> RUN/verify/verify-<n>.json; closes the config row
+        when the config is right and the test row when every endpoint is PASS or ROUTED. ROUTED = the APEX trace
+        shows the agency backend answered (`--routed`, kept for that call): the agency's error is an open item.
 
 Sources: OP models + validators (molb-monorepo onboarding-portal-service: Api unique per (licence,
 common_api_type); full URL = agency.apex_cloud_base_url + licence.apex_cloud_licence_base_path +
@@ -61,6 +65,13 @@ OP_ADMIN = {"licence": "/admin/onboarding_portal/licence/", "api": "/admin/onboa
             "interceptor": "/admin/onboarding_portal/interceptor/", "agency": "/admin/onboarding_portal/agency/"}
 SCENARIOS = {1: "GobizInternet-GobizIntranet", 2: "GobizInternet", 3: "GobizInternet-AgencyIntranet",
              4: "AgencyInternet"}
+# APIs exposed by GoBiz (agency -> GoBiz): card wording -> APEX API name (Confluence BIZSG "Granting Agencies access
+# to Gobiz exposed APIs"); the inbound setup is set by the zone the agency calls from.
+GOBIZ_APIS = ((r"status push", "molb-l1t-status-push"), (r"licen[cs]e create push", "molb-l1t-licence-create-push"),
+              (r"auto[- ]?renewal", "molb-l1t-licence-auto-renewal"), (r"\bsfa\b", "molb-sfa-proxy"))
+INBOUND_SETUPS = {"Internet": "AgencyInternet-GobizInternet", "Intranet": "AgencyIntranet-GobizIntranet-GobizInternet"}
+STATUS_PUSH_TEST_URL = ("https://developer.gobusiness.io/docs/guides/apis-exposed-by-gobiz/status-push/getting-started"
+                        "#step-3-test-apex-connection")
 COMMON_API_TYPES = (  # OP Api.CommonApiType
     "CREATE_APPLICATION", "CREATE_APPLICATION_AMEND", "CREATE_APPLICATION_RENEW", "CREATE_APPLICATION_CANCEL",
     "CREATE_APPLICATION_RFA", "VALIDATION", "VALIDATION_AMEND", "VALIDATION_RENEW", "VALIDATION_CANCEL",
@@ -166,6 +177,29 @@ def field(fields: list, *patterns: str) -> str | None:
 
 def is_none(v) -> bool:
     return v is None or not v.strip() or bool(NONE_VALUE.match(v))
+
+
+def apex_ids(fields: list) -> dict:
+    """The agency's APEX org / app per zone from the card ("APEX Organization ID (Internet Zone)", "APEX Application
+    ID (Internet Zone)", older "APEX Org ID" / "APEX App ID" without a zone -> key None). A label naming both org and
+    app ("APEX Intranet Org / App ID") keeps the value whole under "org_app"."""
+    out: dict = {}
+    for cells in fields:
+        label, value = cells[0].lower(), (cells[1] if len(cells) > 1 else "")
+        if "apex" not in label or is_none(value) or not re.search(r"\bid\b|\bname\b", label):
+            continue
+        org, app = re.search(r"\borg(?:ani[sz]ation)?\b", label), re.search(r"\bapp(?:lication)?\b", label)
+        if not (org or app):
+            continue
+        zone = "Intranet" if "intranet" in label else "Internet" if "internet" in label else None
+        kind = "org_app" if org and app else "org" if org else "app"
+        out.setdefault(zone, {}).setdefault(kind, value.strip())
+    return out
+
+
+def zone_name(value) -> str | None:
+    v = (value or "").lower()
+    return "Intranet" if "intranet" in v else "Internet" if "internet" in v else None
 
 
 def header_names(value: str) -> tuple[list, list]:
@@ -310,14 +344,32 @@ def build_request(text: str, a) -> tuple[dict, list]:
     # GoBiz-exposed APIs (agency -> GoBiz)
     exposed = field(f, r"which apis exposed by gobiz", r"^apis exposed by gobiz") or ""
     onboarding_to = field(f, r"^apis onboarding to") or ""
-    status_push = bool(re.search(r"status push", exposed, re.I)) and not is_none(exposed)
-    if re.search(r"licen[cs]e create push|auto renewal", exposed, re.I):
-        open_items.append(f"APIs exposed by GoBiz '{exposed}': Licence Create Push / Auto Renewal are not in this "
-                          "plan: follow the card's guide link by hand")
-    if not endpoints and not status_push:
+    gobiz_apis = [] if is_none(exposed) else [n for p, n in GOBIZ_APIS if re.search(p, exposed, re.I)]
+    status_push = "molb-l1t-status-push" in gobiz_apis
+    others = [n for n in gobiz_apis if n != "molb-l1t-status-push"]
+    if others:
+        open_items.append(f"APIs exposed by GoBiz: {', '.join(others)}: the grant is in this plan; the rest of their "
+                          "onboarding is not: follow the card's guide link by hand")
+    ids = apex_ids(f)
+    calling_zone = zone_name(field(f, r"^calling zone", r"zone calling from"))
+    if gobiz_apis and not calling_zone:
+        zoned = [z for z in ids if z]
+        calling_zone = zoned[0] if len(zoned) == 1 else None
+    own_ids = {**ids.get(None, {}), **ids.get(calling_zone, {})} if calling_zone else ids.get(None, {})
+    if gobiz_apis:
+        if not calling_zone:
+            open_items.append("Calling zone (Internet / Intranet) of the agency's APEX app is not on the card: ask "
+                              "the agency; it decides the APEX portal and the org to grant")
+        elif not own_ids.get("org") and any(z and z != calling_zone and v.get("org") for z, v in ids.items()):
+            open_items.append(f"The card gives an APEX org for another zone than the calling zone {calling_zone}: "
+                              "confirm with the agency (a grant to another zone's org breaks, MOLBLT-5541)")
+        if own_ids.get("org_app") and not own_ids.get("org"):
+            open_items.append(f"APEX org / app given together ('{own_ids['org_app']}'): confirm which is the org")
+    if not endpoints and not gobiz_apis:
         hints = sorted(set(URL_RE.findall(text)) - {u for u in URL_RE.findall(text) if "form.gov.sg" in u
                                                    or "slack.com" in u or "atlassian.net" in u})
-        problems.append("endpoints: none on the card and no Status Push: give --endpoint <COMMON_API_TYPE>=URL"
+        problems.append("endpoints: none on the card and no API exposed by GoBiz (Status Push, Licence Create Push, "
+                        "Licence Auto Renewal): give --endpoint <COMMON_API_TYPE>=URL"
                         + (f" (URLs in the card text: {', '.join(hints)})" if hints else ""))
     if status_push and "STATUS_UPDATE" in endpoints:
         open_items.append("The card has a StatusUpdate URL and Status Push: ask the agency which one; Status Push "
@@ -355,9 +407,10 @@ def build_request(text: str, a) -> tuple[dict, list]:
             problems.append(f"static headers: cannot read a header name from '{b}': give --header NAME or --no-headers")
     props = field(f, r"api authentication properties", r"other properties provided") or ""
     for h in ("Host", "Accept", "Content-Type"):
-        if re.search(rf"\b{h}\s*:", props, re.I):
-            open_items.append(f"'{h}' is listed under authentication properties: confirm with the agency whether it "
-                              "must be a static header" + (" (Host is normally set from the backend URL)" if h == "Host" else ""))
+        if re.search(rf"\b{h}\s*:", props, re.I) and h.lower() not in (x.lower() for x in headers):
+            warnings.append(f"'{h}' is listed under authentication properties: not added as a static header (a standard "
+                            "HTTP header" + ("; APEX sets Host from the backend URL" if h == "Host" else "") + "); only if "
+                            "the agency says it must be a fixed value: re-run `check` with --header for every header")
     sigv4 = field(f, r"aws sigv4", r"api authentication \(aws sigv4\)")
     if sigv4 and not is_none(sigv4):
         open_items.append("AWS SigV4 properties are on the card: an AddAwsSigV4 interceptor is not in this plan; "
@@ -373,8 +426,8 @@ def build_request(text: str, a) -> tuple[dict, list]:
         "apex_api_name": field(f, r"^apex api name"), "apis_onboarding_to": onboarding_to,
         "endpoints": [endpoints[t] for t in COMMON_API_TYPES if t in endpoints], "na": na,
         "additional": additional, "headers": headers, "status_push": status_push, "gobiz_exposed": exposed,
-        "org_id": field(f, r"apex org id"), "app_id": field(f, r"apex app id"),
-        "calling_zone": field(f, r"zone calling from"),
+        "gobiz_apis": gobiz_apis, "org_id": own_ids.get("org"), "app_id": own_ids.get("app"),
+        "calling_zone": calling_zone, "inbound_setup": INBOUND_SETUPS.get(calling_zone) if gobiz_apis else None,
         "tech_notes": [{"step": c[0], "status": c[1] if len(c) > 1 else "", "remarks": c[2] if len(c) > 2 else ""}
                        for c in tables["steps"]],
         "warnings": warnings, "open_items": open_items, "checked_at": now_utc(),
@@ -398,6 +451,9 @@ def cmd_check(a):
           f"({req['scenario_source'] or 'none'})")
     print(f"  endpoints: {', '.join(e['type'] for e in req['endpoints']) or 'none'} · headers: "
           f"{', '.join(req['headers']) or 'none'} · Status Push: {'yes' if req['status_push'] else 'no'}")
+    if req["gobiz_apis"]:
+        print(f"  APIs exposed by GoBiz: {', '.join(req['gobiz_apis'])} · calling zone {req['calling_zone'] or '—'} "
+              f"({req['inbound_setup'] or 'setup unknown'}) · org {req['org_id'] or '—'} · app {req['app_id'] or '—'}")
     for w in req["warnings"]:
         print(f"  WARNING: {w}")
     for o in req["open_items"]:
@@ -544,6 +600,44 @@ def api_path_for(url: str, p: str) -> str:
     return "/" + "/".join(segs(urlparse(url).path)[-pattern_len(p):])
 
 
+def endpoint_routes(eps: list, gateway: list, agency_base, inputs: dict, pattern, warnings: list):
+    """Per endpoint: the route OP must call after the agency gateway URL, and (backend URLs) the backend path APEX
+    must add to its backend base URL. Gateway card URL: route = card URL − agency gateway URL. Backend card URL:
+    route = recorded gateway path + (card URL − backend base URL), the backend base URL as recorded, else the card
+    URL minus the API path pattern (what the plan proposes). None = not known yet."""
+    bb = (inputs.get("backend_base_url") or "").rstrip("/")
+    gp = inputs.get("gateway_path")
+    routes, backend_paths = {}, {}
+    for e in eps:
+        if e in gateway:
+            ok = agency_base and e["url"].startswith(agency_base + "/")
+            routes[e["type"]] = e["url"][len(agency_base):] if ok else None
+            continue
+        rem = None
+        if bb:
+            if e["url"].startswith(bb + "/"):
+                rem = e["url"][len(bb):]
+            else:
+                warnings.append(f"{e['type']}: card URL {e['url']} is not under the recorded backend base URL {bb}")
+        elif pattern:
+            rem = api_path_for(e["url"], pattern)
+        if rem:
+            backend_paths[e["type"]] = rem
+        routes[e["type"]] = gp + rem if gp and rem else None
+    return routes, backend_paths
+
+
+def fits_routes(b: str, routes: dict) -> bool:
+    return bool(b) and bool(routes) and all(r and r.startswith(b + "/") and PATH_RE.match(r[len(b):])
+                                            for r in routes.values())
+
+
+def split_cost(b: str, cur_base, routes: dict, own: dict) -> int:
+    """Live changes a split needs: the base path change + the own API rows whose path would change."""
+    return (b != cur_base) + sum(1 for t, r in own.items() if routes.get(t) and r["apex_cloud_api_url_path"]
+                                 and r["apex_cloud_api_url_path"] != routes[t][len(b):])
+
+
 def option(key, label, effects, recommended=False) -> dict:
     return {"key": key, "label": label, "side_effects": effects, "recommended": recommended}
 
@@ -618,6 +712,16 @@ def reconcile_run(req: dict, rows: list, prev: dict, answers: dict, sets: dict, 
     if derived and not PATH_RE.match(derived):
         warnings.append(f"licence base path {derived!r} fails the OP validator ^(/[A-Za-z0-9_-]+)+$")
         base["expected"] = derived = None
+
+    # routes: what OP must call after the agency gateway URL (= licence base path + API path), per endpoint
+    routes, backend_paths = endpoint_routes(eps, gateway, agency_base, inputs, pattern, warnings)
+    # Any split of a route into base path + API path calls the same URL: keep OP's base path when it already
+    # composes every route and moves fewer live rows than the default split.
+    if cur_base and cur_base != derived and fits_routes(cur_base, routes) and (
+            derived is None or split_cost(cur_base, cur_base, routes, own) <= split_cost(derived, cur_base, routes, own)):
+        derived = base["expected"] = cur_base
+        base["evidence"] = ("OP's current base path: with the API paths below it calls the expected URLs (kept: "
+                            "no live call moves)")
     if derived is None:
         base["status"] = "needs-input" if via_gobiz and not cur_base else ("done-unverified" if cur_base else "unvalidated")
         if via_gobiz and cur_base:
@@ -636,8 +740,10 @@ def reconcile_run(req: dict, rows: list, prev: dict, answers: dict, sets: dict, 
             warnings.append(f"licence base path kept as {cur_base}: the called URLs will not equal the card URLs")
         else:
             base["status"] = "question"
+            hint = (" (If the APEX backend base URL was set without part of the backend path, record it first — "
+                    "`record --backend-base-url` — the current split may then be right.)") if via_gobiz else ""
             questions.append({"id": "base_path", "ask": f"OP licence {lid} has APEX base path `{cur_base}`; the card "
-                              f"gives `{derived}`. Change it?", "options": [
+                              f"gives `{derived}`. Change it?{hint}", "options": [
                 option("update", f"Change to {derived}", [f"every API row of licence {lid} calls the new path at once, "
                        "including rows not on this card", "live calls on the old path stop working"]),
                 option("keep", f"Keep {cur_base}", ["the called URLs will not equal the card URLs: the card endpoints "
@@ -661,18 +767,16 @@ def reconcile_run(req: dict, rows: list, prev: dict, answers: dict, sets: dict, 
         ans = answers.get(f"header:{h}")
         if linked_own:
             item.update(status="done", name=linked_own[0])
-        elif agency_ics and not ans:
-            item.update(status="question", name=None)
-            questions.append({"id": f"header:{h}", "ask": f"Header `{h}`: the agency already has interceptor(s) "
-                              f"{', '.join(f'`{n}`' for n in agency_ics)} for it on another licence. Is the {h} value "
-                              f"for this licence the same?", "options": [
-                *[option(f"reuse:{n}", f"Same value — reuse {n}", ["no new secret or interceptor",
-                         f"a later key change for {n} changes this licence too"]) for n in agency_ics],
-                option("new", f"Different value — new interceptor {sets.get('interceptor:' + h) or default}",
-                       [f"a new Secrets Manager key in {SECRET_NAME[env]}", "a new OP interceptor"])]})
         elif ans and ans.startswith("reuse:"):
             item.update(status="reuse", name=ans.split(":", 1)[1])
         else:
+            # Default without a question: a new interceptor + key is always safe (nothing shared with other
+            # licences); OP keeps only the key name, so whether an existing one holds the same value cannot be read.
+            if agency_ics and not ans:
+                item["default"] = True
+                warnings.append(f"header {h}: new interceptor by default; the agency's {', '.join(agency_ics)} send "
+                                f"{h} for other licences: reuse one (`--answer header:{h}=reuse:NAME`) only if the "
+                                "agency says the value is the same (a later key change then changes both)")
             name = sets.get(f"interceptor:{h}") or default
             env_var = "MOLB_APEX_" + re.sub(r"[^A-Z0-9]+", "_", name.upper()).strip("_")
             item.update(status="new" if fixed_shape else "unvalidated", name=name, header_type="AddFixedValue",
@@ -689,7 +793,13 @@ def reconcile_run(req: dict, rows: list, prev: dict, answers: dict, sets: dict, 
     out_eps = []
     card_types = {e["type"] for e in eps}
     for e in eps:
-        exp_path = api_path_for(e["url"], pattern) if pattern else None
+        route = routes.get(e["type"]) if base["status"] != "kept" else None
+        if route and base["expected"] and route.startswith(base["expected"] + "/"):
+            exp_path = route[len(base["expected"]):]
+        elif e["type"] in backend_paths:
+            exp_path = backend_paths[e["type"]]
+        else:
+            exp_path = api_path_for(e["url"], pattern) if pattern else None
         if exp_path and not PATH_RE.match(exp_path):
             warnings.append(f"{e['type']}: API path {exp_path!r} fails the OP validator")
             exp_path = None
@@ -698,9 +808,12 @@ def reconcile_run(req: dict, rows: list, prev: dict, answers: dict, sets: dict, 
         linked = sorted({r["ic_name"] for r in ic_rows if int(r["l1t_licence_id"]) == lid
                          and r["common_api_type"] == e["type"]})
         item = {"type": e["type"], "label": e["label"], "card_url": e["url"],
+                "route": route, "backend_path": backend_paths.get(e["type"]),
+                "expected_url": (agency_base + route) if agency_base and route else None,
                 "expected": {"http_method": "POST", "host_endpoint": "APEX", "is_apex_enabled": True,
                              "apex_cloud_api_url_path": exp_path, "interceptors": want_ics},
-                "evidence": f"op · {env} · state query · pattern {pattern} from {p_ev}" if pattern else p_ev}
+                "evidence": f"op · {env} · state query · pattern {pattern} from {p_ev}" if pattern else
+                p_ev if not route else f"op · {env} · state query · route − licence base path"}
         if cur:
             item["current"] = {"http_method": cur["http_method"], "host_endpoint": cur["host_endpoint"],
                                "is_apex_enabled": truthy(cur["is_apex_enabled"]),
@@ -726,6 +839,7 @@ def reconcile_run(req: dict, rows: list, prev: dict, answers: dict, sets: dict, 
                     diffs.append("apex_cloud_api_url_path")
                 elif ans == "keep":
                     item["card_path"] = exp_path
+                    item["route"] = item["expected_url"] = None
                     item["expected"]["apex_cloud_api_url_path"] = item["current"]["apex_cloud_api_url_path"]
                     warnings.append(f"{e['type']}: OP path kept as {item['current']['apex_cloud_api_url_path']} "
                                     f"(card gives {exp_path})")
@@ -760,7 +874,7 @@ def reconcile_run(req: dict, rows: list, prev: dict, answers: dict, sets: dict, 
     else:
         change = "update"
     if not eps:
-        change = "status-push-only" if req.get("status_push") else change
+        change = "status-push-only" if req.get("status_push") else "gobiz-apis-only" if req.get("gobiz_apis") else change
     rec.update(change_type=change, licence=licence, agency=agency, base_path=base, pattern=pattern,
                pattern_evidence=p_ev, endpoints=out_eps, interceptors=interceptors, not_on_card=not_on_card,
                op_rows=op_rows, uses_gobiz_api=bool(via_gobiz), migrating_status=sorted(
@@ -784,10 +898,16 @@ def reconcile_markdown(req: dict, rec: dict) -> str:
                  f"{'+ ' + ', '.join(e['expected']['interceptors']) if e['expected']['interceptors'] else ''} | "
                  f"`{cur or 'no row'}` | {e['status']}{' (' + ', '.join(e.get('diffs') or []) + ')' if e.get('diffs') else ''} |")
     for i in rec["interceptors"]:
-        L.append(f"| Header {i['header']} | interceptor | {', '.join(i['linked']) or 'not linked'} | {i['status']}"
-                 f"{' → ' + i['name'] if i.get('name') else ''} |")
+        L.append(f"| Header {i['header']} | interceptor that sends `{i['header']}` | "
+                 f"{', '.join(i['linked']) or 'not linked'} | {i['status']}{' (default)' if i.get('default') else ''}"
+                 f"{' → OP label ' + i['name'] if i.get('name') else ''} |")
     L += ["", f"Evidence: API path pattern `{rec.get('pattern')}` from {rec.get('pattern_evidence')}; base path "
           f"{b.get('evidence') or '—'}; sibling base paths {', '.join(f'`{s}`' for s in b.get('siblings') or []) or '—'}."]
+    if rec["interceptors"]:
+        L += ["", "Interceptor name = an OP label only; the header sent is the first value of `arguments`."]
+    urls = [f"{e['type']} `{e['expected_url']}`" for e in rec["endpoints"] if e.get("expected_url")]
+    if urls:
+        L += ["", "Expected called URLs (any base path / API path split that gives these is fine): " + " · ".join(urls)]
     if b.get("note"):
         L += ["", f"Base path: {b['note']}"]
     if rec["not_on_card"]:
@@ -861,8 +981,15 @@ def cmd_record(a):
         if urlparse(u).scheme != "https" or urlparse(u).hostname not in APEX_HOSTS[rec["env"]] or u.endswith("/"):
             die(f"--agency-base-url {u}: https, host one of {APEX_HOSTS[rec['env']]}, no trailing / (OP validator)", 2)
         inputs["agency_base_url"] = u
-    if not (a.gateway_path or a.agency_base_url):
-        die("nothing to record: give --gateway-path or --agency-base-url", 2)
+    if a.backend_base_url:
+        u = a.backend_base_url
+        pu = urlparse(u)
+        if pu.scheme != "https" or not pu.hostname or u.endswith("/") or pu.query or any(c.isspace() for c in u):
+            die(f"--backend-base-url {u}: the URL APEX prefixes to every outbound call (https, no trailing /, no "
+                "query; the path of the spec's servers[0].url counts)", 2)
+        inputs["backend_base_url"] = u
+    if not (a.gateway_path or a.agency_base_url or a.backend_base_url):
+        die("nothing to record: give --gateway-path, --agency-base-url or --backend-base-url", 2)
     inputs["recorded_at"] = now_utc()
     save_json(run / "inputs.json", inputs)
     rec = do_reconcile(run, Path(rec["source"]["csv"]), rec.get("answers") or {}, rec.get("sets") or {})
@@ -881,7 +1008,7 @@ def row(rid, step, task, who, title, fields=(), how=(), after=(), auto=None) -> 
 def backend_bases(rec: dict) -> dict:
     out = {}
     for e in rec["endpoints"]:
-        p = e["expected"]["apex_cloud_api_url_path"]
+        p = e.get("backend_path") or e["expected"]["apex_cloud_api_url_path"]
         if p and e["card_url"].endswith(p):
             out.setdefault(e["card_url"][:-len(p)], []).append((e["type"], p))
     return out
@@ -901,9 +1028,13 @@ def apex_rows(req: dict, rec: dict) -> list:
                 ("Version", "1.0.0"), ("OpenAPI", "3.0.2 from the generic template")]
         for base, items in bases.items():
             spec += [("servers[0].url / Backend base URL", base),
-                     ("paths (POST)", ", ".join(p for _, p in items) + "  (exact backend paths; remove unused samples)")]
+                     ("paths (POST)", ", ".join(p for _, p in items) + "  (exact backend paths, or one catch-all "
+                      "`/{path:.+|}` that forwards any path; remove unused samples)")]
         if len(bases) > 1:
             spec.append(("Note", f"{len(bases)} different backend base URLs: one APEX API per base URL"))
+        spec.append(("Outbound rule", "APEX calls the backend base URL (incl. the path of servers[0].url) + the "
+                     "request path after the gateway path: the backend path prefix goes in exactly one place, "
+                     "never in both the backend base URL and the OP paths"))
         rows.append(row("apex-create", "Step 1", "A", WHO["you"], f"Create the APEX API ({banner})", spec,
                         ["Load from file, Lint (warnings OK), set the Backend base URL, submit",
                          "Check: Draft with REST + JWT badges"]))
@@ -917,10 +1048,12 @@ def apex_rows(req: dict, rec: dict) -> list:
                         + (" (Internet, bridged)" if sc == 1 else ""),
                         [("Where", "API > Subscriptions > l1t > Subscribe (one per API)")], after=[last]))
         rows.append(row("apex-gateway", "Step 1", "A", WHO["record"], "Record the gateway path of the API",
-                        [("Where", "APEX portal → the API → gateway URL"),
+                        [("Where", "APEX portal → the API → gateway URL (or paste the API's details page)"),
                          ("Value", f"the path after `{rec['agency'].get('apex_cloud_base_url') or '<agency gateway URL>'}`"
-                                   " and before the endpoint paths")],
-                        ["Give it to me: `record RUN --gateway-path /…` (it becomes the OP licence base path)"],
+                                   " and before the endpoint paths"),
+                         ("Also", "the backend base URL APEX calls, only if it is not the one in the create step")],
+                        ["Give me both in one go: `record RUN --gateway-path /… [--backend-base-url https://…]` (the "
+                         "gateway path becomes the OP licence base path)"],
                         after=[last], auto="gateway"))
     else:
         rows.append(row("apex-subscribe-agency", "Step 1", "E", WHO["you"],
@@ -965,9 +1098,13 @@ def op_rows_plan(req: dict, rec: dict, apex_ids: list) -> list:
         rows.append(row(sid, "Step 3", "OP", WHO["you"], f"Secrets Manager key for header {i['header']}",
                         [("Secret", i["secret"]), ("Key", i["env_var"]),
                          ("Value", "the agency's value from the FormSG submission (never in Jira, Slack or docs)")],
-                        ["Add the key to the JSON of the secret (keep every other key)"]))
+                        ["Add the key to the JSON of the secret (keep every other key)",
+                         "Secret managed as code (its name is in an infra repo)? Say so and paste the value once: "
+                         "the agent encrypts it the repo's way, opens the MR and applies it after the plan shows "
+                         "only this key (the value is never echoed or asked for again)"]))
         rows.append(row(iid, "Step 3", "OP", WHO["you"], f"OP interceptor {i['name']}",
-                        [("Where", OP_ADMIN["interceptor"] + " → Add"), ("Name", i["name"]),
+                        [("Where", OP_ADMIN["interceptor"] + " → Add"),
+                         ("Name", f"{i['name']}  (OP label only; the header sent is the first value of Arguments)"),
                          ("Header type", i["header_type"]), ("Arguments", i["arguments"]), ("Is sensitive", "no"),
                          ("Shape from", i["shape_evidence"])], after=[sid]))
         before_api.append(iid)
@@ -985,31 +1122,56 @@ def op_rows_plan(req: dict, rec: dict, apex_ids: list) -> list:
     return rows
 
 
-def status_push_rows(req: dict, rec: dict) -> list:
-    if not req.get("status_push"):
+def gobiz_api_rows(req: dict, rec: dict) -> list:
+    """APIs exposed by GoBiz (agency -> GoBiz, the other way round): grant the agency's org in the zone it calls
+    from, then (Status Push only) the x-gobiz-apikey read and share, then the agency subscribes and tests."""
+    apis = req.get("gobiz_apis") or (["molb-l1t-status-push"] if req.get("status_push") else [])
+    if not apis:
         return []
-    env = rec["env"]
+    env, zone, sp = rec["env"], req.get("calling_zone"), "molb-l1t-status-push" in apis
     lid = (rec.get("licence") or {}).get("l1t_licence_id") or req.get("licence_id")
+    org, app = req.get("org_id"), req.get("app_id")
     rows = [
-        row("sp-grant", "Step 4", "I", WHO["you"], "Grant the agency access to molb-l1t-status-push",
-            [("Where", "Publish > Manage APIs > molb-l1t-status-push > Access"),
-             ("Org", req.get("org_id") or "«needs a value: the agency's APEX org, not on the card»"),
-             ("Zone", req.get("calling_zone") or "«same zone as the agency app»"), ("Rule", "same zone only (MOLBLT-5541)")]),
-        row("sp-key", "Step 4", "I", WHO["both"], "Read x-gobiz-apikey (licence DB)",
-            [("Needs", "licence + operation type in OP, form in Form Builder, ~5 min sync"),
-             ("Query", f"SELECT gobiz_l1t_api_key FROM licence_metadata WHERE licence_id = '{lid}';"),
-             ("Rule", "own ask before the read (PROD: one session); never print the key")]),
-        row("sp-share", "Step 4", "I", WHO["you"], "Share the key with the agency",
-            [("How", "password-protected ZIP on the card; password over a separate approved channel"),
-             ("Never", "the key in Jira, email, Teams, Slack or Confluence")], after=["sp-key"]),
-        row("sp-agency", "Step 4", "I", WHO["you"], "Tell the agency to subscribe and test",
-            [("Agency does", "subscribe its APEX app to molb-l1t-status-push; dev portal 'Step 3: Test APEX Connection'")],
-            after=["sp-grant", "sp-share"]),
+        row("sp-grant", "Step 4", "I", WHO["you"], f"Grant the agency access to {', '.join(apis)}",
+            [("Portal banner \"You are currently on\"",
+              f"{ENV_TITLE[env]} · {zone}" if zone else "«needs a value: the zone the agency calls from (Internet / "
+                                                         "Intranet), ask the agency»"),
+             ("Setup", INBOUND_SETUPS.get(zone) or "«from the calling zone»"),
+             ("Where", " · ".join(f"Publish > Manage APIs > search {a} > Access > Grant access to organization"
+                                  for a in apis)),
+             ("Org", f"{org} (the agency's APEX {zone.lower()} org)" if org and zone else
+              "«needs a value: the agency's APEX org for the calling zone, not on the card»"),
+             ("Rule", "AgencyInternet-GobizInternet → the agency's internet org only · AgencyIntranet-GobizIntranet-"
+                      "GobizInternet → its intranet org only; another zone's org breaks (MOLBLT-5541)"),
+             ("Check", "the org appears under View by Organizations")]),
     ]
-    if rec.get("migrating_status"):
+    if sp:
+        rows += [
+            row("sp-key", "Step 4", "I", WHO["both"], "Read x-gobiz-apikey (licence DB)",
+                [("Needs", "licence + operation type in OP, form in Form Builder, ~5 min sync"),
+                 ("Query", f"SELECT gobiz_l1t_api_key FROM licence_metadata WHERE licence_id = '{lid}';"),
+                 ("No row", "check the licence, operation type and Form Builder form, then wait for the next sync"),
+                 ("Rule", "own ask before the read (PROD: one session); never print the key")]),
+            row("sp-share", "Step 4", "I", WHO["you"], "Share the key with the agency",
+                [("How", "password-protected ZIP to the manager or authorised person you name, for onward sharing "
+                         "with the agency; the password over a separate approved channel"),
+                 ("Never", "the key in Jira, email, Teams, Slack or documentation")], after=["sp-key"]),
+        ]
+    f = [("Agency does", f"subscribe its APEX app{' ' + app if app else ''} to {', '.join(apis)}")]
+    if sp:
+        f.append(("Test", f"dev portal 'Step 3: Test APEX Connection': {STATUS_PUSH_TEST_URL}"))
+    f += [("When", "after the grant" + (" and the key share (the agency may need the key to subscribe)" if sp else "")),
+          ("Check", f"View by Applications (the API's Access tab) shows the agency app {app or '(name and ID)'}")]
+    rows.append(row("sp-agency", "Step 4", "I", WHO["you"], "Tell the agency to subscribe" + (" and test" if sp else ""),
+                    f, after=["sp-grant", "sp-share"] if sp else ["sp-grant"]))
+    if sp and rec.get("migrating_status"):
         rows.append(row("sp-decom", "Step 6", "I", WHO["you"], "After go-live: remove Status Update / Poll from OP",
-                        [("Rows", ", ".join(rec["migrating_status"])), ("When", "only after the agency's go-live date"),
-                         ("First", "MOLBLT-7645 deployed to PROD; keep a shared status-update table")],
+                        [("Rows", ", ".join(rec["migrating_status"])),
+                         ("When", "only after the agency's Status Push go-live date (never before)"),
+                         ("DynamoDB", "Status Update: the endpoint may also need removing from the status-update "
+                                      "DynamoDB table; not when it is shared with other licences the agency keeps on "
+                                      "Status Update / Poll"),
+                         ("First", "MOLBLT-7645 deployed to PROD")],
                         after=["sp-agency"]))
     return rows
 
@@ -1034,10 +1196,12 @@ def build_plan(req: dict, rec: dict) -> dict:
                          ("Endpoints", ", ".join(e["type"] for e in rec["endpoints"])),
                          ("Then", "say 'check': I fetch the call log (verify) and give PASS / FAIL per endpoint")],
                         after=["verify-config"], auto="test"))
-    rows += status_push_rows(req, rec)
-    last = "conn-test" if req["endpoints"] else ("sp-agency" if req.get("status_push") else None)
+    gobiz = gobiz_api_rows(req, rec)
+    rows += gobiz
+    last = "conn-test" if req["endpoints"] else ("sp-agency" if gobiz else None)
     rows.append(row("hand-back", "Step 5", "J", WHO["both"], "Hand back to the agency (golden transaction)",
-                    [("When", "only when you ask, after the test passed"), ("Who to tag", "the person you name (usually the PM)")],
+                    [("When", "only when you ask, after the test routed every endpoint (agency-side errors go in "
+                      "the comment as the ask)"), ("Who to tag", "the person you name (usually the PM)")],
                     after=[last] if last else []))
     return {"schema": SCHEMA, "change_type": rec["change_type"], "rows": rows, "built_at": now_utc()}
 
@@ -1065,7 +1229,7 @@ def progress_rows(run: Path, plan: dict) -> list:
             r["state"] = "done" if ver and ver["config_ok"] else None
             r["note"] = f"verify-{ver['n']} {ver['fetched_at']}" if ver else None
         elif r["auto"] == "test":
-            r["state"] = "done" if ver and ver["all_pass"] else None
+            r["state"] = "done" if ver and ver.get("all_routed", ver["all_pass"]) else None
             r["note"] = f"verify-{ver['n']}: " + ", ".join(f"{e['type']} {e['verdict']}" for e in ver["endpoints"]) \
                 if ver else None
         else:
@@ -1084,6 +1248,8 @@ def progress_rows(run: Path, plan: dict) -> list:
 
 
 def progress_markdown(run: Path, plan: dict, details="active") -> list:
+    """`all` = every row's form (run-plan.md) · `active` = summary + plan table + the forms to do now ·
+    `brief` = summary + the forms to do now (no plan table)."""
     rows = progress_rows(run, plan)
     num = {r["id"]: n for n, r in enumerate(rows, 1)}
     fin = [r for r in rows if r["state"] in FINISHED]
@@ -1100,9 +1266,10 @@ def progress_markdown(run: Path, plan: dict, details="active") -> list:
         if rs:
             L.append(f"| {label} | " + " · ".join(title(r) + (f" (after {ref(r['waits'])})" if r.get("waits") else "")
                                                  for r in rs) + " |")
-    L += ["", "## Plan (in order)", "", WHO_LEGEND, "", "| # | Status | Who | Card step | Task | Action | Still needed |",
-          "|---|---|---|---|---|---|---|"]
-    for r in rows:
+    if details != "brief":
+        L += ["", "## Plan (in order)", "", WHO_LEGEND, "",
+              "| # | Status | Who | Card step | Task | Action | Still needed |", "|---|---|---|---|---|---|---|"]
+    for r in (rows if details != "brief" else []):
         st = ("👉 **now** · " if r["now"] else "") + STATE_TEXT[r["state"]]
         need = (f"— ({r['note']})" if r.get("note") else "—") if r["state"] in FINISHED else \
             f"after {ref(r['waits'])}" if r["state"] == "waiting" else \
@@ -1113,12 +1280,14 @@ def progress_markdown(run: Path, plan: dict, details="active") -> list:
                  f"{r['task']} | {r['title']} | {need} |")
     show = [r for r in rows if r["state"] not in FINISHED and (details == "all" or r["state"] == "ready")]
     if show:
-        L += ["", "## How to do it" + (" (the steps to do now)" if details == "active" else ""), ""]
+        L += ["", "## How to do it" + (" (the steps to do now)" if details != "all" else ""), ""]
         for r in show:
             L += [f"### #{num[r['id']]} · {'👉 now' if r['now'] else STATE_TEXT[r['state']]} · {r['title']}", ""]
             if r["fields"]:
                 L += ["| Field | Value |", "|---|---|"] + [f"| {k} | {str(v).replace('|', '/')} |" for k, v in r["fields"]] + [""]
             L += [f"{i}. {t}" for i, t in enumerate(r["how"], 1)] + ([""] if r["how"] else [])
+    if details == "brief":
+        L += ["", f"(full plan table: `status {run}`; file: {run / 'run-plan.md'})"]
     return L
 
 
@@ -1177,29 +1346,41 @@ def cmd_status(a):
     plan = load_json(run / "run-plan.json")
     req, rec = load_json(run / "request.json"), load_json(run / "reconcile.json")
     (run / "run-plan.md").write_text(plan_markdown(run, req, rec, plan))
-    print("\n".join(progress_markdown(run, plan)))
+    print("\n".join(progress_markdown(run, plan, details="brief" if getattr(a, "brief", False) else "active")))
 
 
 def cmd_done(a):
+    """Marks one or more person rows. A row done before the rows it waits for is accepted with a note (people do
+    portal steps in their own order); rows closed by `record` / `verify` are refused."""
     run = Path(a.run)
     plan = load_json(run / "run-plan.json")
     rows = progress_rows(run, plan)
-    if not 1 <= a.row <= len(rows):
-        die(f"--row {a.row}: the plan has rows 1-{len(rows)}", 2)
-    r = rows[a.row - 1]
-    if r["auto"]:
-        die(f"row {a.row} is closed by `{'record' if r['auto'] == 'gateway' else 'verify'}`, not by hand", 2)
+    num = {r["id"]: n for n, r in enumerate(rows, 1)}
+    for n in a.row:
+        if not 1 <= n <= len(rows):
+            die(f"--row {n}: the plan has rows 1-{len(rows)}", 2)
+        if rows[n - 1]["auto"]:
+            die(f"row {n} is closed by `{'record' if rows[n - 1]['auto'] == 'gateway' else 'verify'}`, not by hand", 2)
+    if a.skip and not a.note and not a.undo:
+        die("--skip needs --note: say why the step is not needed", 2)
     marks = load_marks(run)
-    if a.undo:
-        marks.pop(r["id"], None)
-    else:
-        if a.skip and not a.note:
-            die("--skip needs --note: say why the step is not needed", 2)
+    for n in a.row:
+        r = rows[n - 1]
+        if a.undo:
+            marks.pop(r["id"], None)
+            print(f"OK: row {n} {r['title']} -> not done")
+            continue
+        note = a.note
         if r["state"] == "waiting" and not a.skip:
-            die(f"row {a.row} waits for other rows: finish those first (or --skip --note WHY)", 2)
-        marks[r["id"]] = {"state": "skipped" if a.skip else "done", "at": now_utc(), **({"note": a.note} if a.note else {})}
+            early = ", ".join(f"#{num[w]}" for w in r["waits"] if w not in {rows[m - 1]["id"] for m in a.row})
+            if early:
+                print(f"WARNING: row {n} marked done before {early}: noted; check it once those are done",
+                      file=sys.stderr)
+                note = (note + "; " if note else "") + f"done before {early}"
+        marks[r["id"]] = {"state": "skipped" if a.skip else "done", "at": now_utc(), **({"note": note} if note else {})}
+        print(f"OK: row {n} {r['title']} -> {marks[r['id']]['state']}")
     save_json(run / "progress.json", marks)
-    print(f"OK: row {a.row} {r['title']} -> " + ("not done" if a.undo else marks[r["id"]]["state"]))
+    a.brief = True
     cmd_status(a)
 
 
@@ -1227,10 +1408,20 @@ def verdict(url: str, status: str, expected_url: str):
         return "FAIL", "certificate → install the agency ROOT cert (H)"
     if s is not None and 400 <= s < 500 and s != 404:
         return "PASS", "routing works (agency business / validation error on a test payload is expected)"
-    return "UNCLEAR", "investigate-apex (correlation ID, inbound + outbound logs)"
+    if s == 404:
+        return "UNCLEAR", ("right URL, 404: run investigate-apex on the correlation ID now (no need to ask) — the "
+                           "outbound (leg1) URL with a doubled or missing backend path prefix = APEX backend base URL "
+                           "vs OP paths (fix one side); the agency answered with its own error = `--routed`")
+    return "UNCLEAR", ("run investigate-apex on the correlation ID now (no need to ask): the backend answered "
+                       "(leg1 status) → `verify --routed TYPE=\"<corr id>: agency <status>\"`; not reached → the trace "
+                       "says why")
 
 
-def verify_run(rec: dict, rows: list) -> dict:
+def verify_run(rec: dict, rows: list, routed: dict | None = None) -> dict:
+    """Config per endpoint + the newest call log. When the route is known, OP is judged by the URL it calls
+    (licence base path + API path = route), so any split works. `routed`: TYPE -> {at, evidence} from the APEX
+    trace (the backend answered): that call is ROUTED (routing proven, the agency's error is an open item)."""
+    routed = routed or {}
     lic = next((r for r in rows if r["src"] == "lic"), None)
     if not lic:
         die("verify CSV has no `lic` row: the licence was not found", 2)
@@ -1240,27 +1431,38 @@ def verify_run(rec: dict, rows: list) -> dict:
     for r in sorted((r for r in rows if r["src"] == "log"), key=lambda r: r["c"] or "", reverse=True):
         logs.setdefault(r["common_api_type"], r)
     exp_base = rec["base_path"].get("expected") or rec["base_path"].get("current")
+    eps = rec["endpoints"]
+    if eps and all(e.get("route") for e in eps):
+        base_ok = bool(base_path) and all(e["route"].startswith(base_path + "/") for e in eps)
+    else:
+        base_ok = bool(base_path) and (exp_base is None or base_path == exp_base)
     out = {"licence": {"apex_cloud_base_url": base_url, "apex_cloud_licence_base_path": base_path or None,
-                       "apex_cloud_enabled": enabled,
-                       "base_path_ok": bool(base_path) and (exp_base is None or base_path == exp_base)}, "endpoints": []}
-    for e in rec["endpoints"]:
-        x, a = e["expected"], apis.get(e["type"])
+                       "apex_cloud_enabled": enabled, "base_path_ok": base_ok}, "endpoints": []}
+    for e in eps:
+        x, a, route = e["expected"], apis.get(e["type"]), e.get("route")
         problems = []
         if not a:
             problems.append("no row")
         else:
-            if a["d"] != x["apex_cloud_api_url_path"]:
+            composed = (base_path or "") + (a["d"] or "")
+            if route and composed != route:
+                problems.append(f"OP calls …{composed} ≠ …{route}")
+            elif not route and a["d"] != x["apex_cloud_api_url_path"]:
                 problems.append(f"path {a['d']} ≠ {x['apex_cloud_api_url_path']}")
             if a["a"] != "POST" or a["b"] != "APEX" or not truthy(a["c"]):
                 problems.append(f"method/host/enabled = {a['a']}/{a['b']}/{a['c']}")
             missing = set(x["interceptors"]) - set(filter(None, (a["e"] or "").split("|")))
             if missing:
                 problems.append(f"interceptor(s) not linked: {', '.join(sorted(missing))}")
-        expected_url = base_url + (base_path or "") + (x["apex_cloud_api_url_path"] or "")
+        expected_url = base_url + (route or ((base_path or "") + (x["apex_cloud_api_url_path"] or "")))
         item = {"type": e["type"], "config_ok": not problems, "config_problems": problems, "expected_url": expected_url}
         lg = logs.get(e["type"])
         if lg:
             v, action = verdict(lg["a"] or "", lg["b"] or "", expected_url)
+            rt = routed.get(e["type"])
+            if v == "UNCLEAR" and rt and rt.get("at") == lg["c"] and (lg["a"] or "").rstrip("/") == expected_url:
+                v, action = "ROUTED", (f"routing confirmed ({rt['evidence']}); the agency's {lg['b']} is theirs to "
+                                       "fix: open item for the agency")
             item.update(url=lg["a"], status=lg["b"] or "none", created_at=lg["c"], body=mask(lg["d"] or ""),
                         verdict=v, action=action)
         else:
@@ -1268,6 +1470,9 @@ def verify_run(rec: dict, rows: list) -> dict:
         out["endpoints"].append(item)
     out["config_ok"] = out["licence"]["base_path_ok"] and enabled and all(i["config_ok"] for i in out["endpoints"])
     out["all_pass"] = out["config_ok"] and bool(out["endpoints"]) and all(i["verdict"] == "PASS" for i in out["endpoints"])
+    out["all_routed"] = out["config_ok"] and bool(out["endpoints"]) and all(
+        i["verdict"] in ("PASS", "ROUTED") for i in out["endpoints"])
+    out["agency_errors"] = [f"{i['type']} {i['status']}" for i in out["endpoints"] if i["verdict"] == "ROUTED"]
     return out
 
 
@@ -1289,15 +1494,35 @@ def cmd_verify(a):
     rows = read_csv(Path(a.csv))
     if rows and not {"src", "common_api_type", "a", "b", "c", "d", "e"} <= set(rows[0]):
         die(f"{a.csv}: not the `sql --kind verify` result", 2)
-    ver = verify_run(rec, rows)
+    inputs = load_json(run / "inputs.json") if (run / "inputs.json").exists() else {}
+    routed = dict(inputs.get("routed") or {})
+    if a.routed:
+        newest = {}
+        for r in rows:
+            if r["src"] == "log" and (r["c"] or "") > newest.get(r["common_api_type"], ""):
+                newest[r["common_api_type"]] = r["c"] or ""
+        types = {e["type"] for e in rec["endpoints"]}
+        for s in a.routed:
+            t, _, ev = s.partition("=")
+            t = t.strip().upper()
+            if t not in types or not ev.strip():
+                die(f"--routed {s}: use TYPE=EVIDENCE with a card endpoint type ({', '.join(sorted(types))})", 2)
+            if t not in newest:
+                die(f"--routed {s}: no call log for {t} in this CSV: run the connectivity test first", 2)
+            routed[t] = {"at": newest[t], "evidence": ev.strip()}
+        inputs["routed"] = routed
+        save_json(run / "inputs.json", inputs)
+    ver = verify_run(rec, rows, routed)
     n = len(list((run / "verify").glob("verify-*.json"))) + 1 if (run / "verify").exists() else 1
     ver.update(n=n, csv=str(a.csv), fetched_at=now_utc())
     save_json(run / "verify" / f"verify-{n}.json", ver)
     print("\n".join(verify_table(ver)))
-    print(f"\nconfig {'OK' if ver['config_ok'] else 'NOT OK'} · test {'PASS' if ver['all_pass'] else 'not all PASS'} "
-          f"→ {run / 'verify' / f'verify-{n}.json'}")
+    test = "PASS" if ver["all_pass"] else ("ROUTED (agency errors: " + ", ".join(ver["agency_errors"]) + ")"
+                                         if ver["all_routed"] else "not all PASS")
+    print(f"\nconfig {'OK' if ver['config_ok'] else 'NOT OK'} · test {test} → {run / 'verify' / f'verify-{n}.json'}")
     if (run / "run-plan.json").exists():
         print()
+        a.brief = True
         cmd_status(a)
 
 
@@ -1332,14 +1557,18 @@ def main(argv=None):
     c.add_argument("run")
     c.add_argument("--gateway-path")
     c.add_argument("--agency-base-url")
+    c.add_argument("--backend-base-url")
     c.set_defaults(fn=cmd_record)
-    for name, fn in (("plan", cmd_plan), ("status", cmd_status)):
-        c = sub.add_parser(name)
-        c.add_argument("run")
-        c.set_defaults(fn=fn)
+    c = sub.add_parser("plan")
+    c.add_argument("run")
+    c.set_defaults(fn=cmd_plan)
+    c = sub.add_parser("status")
+    c.add_argument("run")
+    c.add_argument("--brief", action="store_true", help="summary + how to do the steps to do now (no plan table)")
+    c.set_defaults(fn=cmd_status)
     c = sub.add_parser("done")
     c.add_argument("run")
-    c.add_argument("--row", type=int, required=True)
+    c.add_argument("--row", type=int, nargs="+", required=True)
     c.add_argument("--skip", action="store_true")
     c.add_argument("--note")
     c.add_argument("--undo", action="store_true")
@@ -1347,6 +1576,8 @@ def main(argv=None):
     c = sub.add_parser("verify")
     c.add_argument("run")
     c.add_argument("csv")
+    c.add_argument("--routed", action="append", default=[], metavar="TYPE=EVIDENCE",
+                   help="the APEX trace shows the call reached the agency backend (e.g. '<corr id>: agency 500')")
     c.set_defaults(fn=cmd_verify)
     a = p.parse_args(argv)
     a.fn(a)
