@@ -21,7 +21,7 @@
 - **Re-read from the file, not from memory**, at the start of every pass. Fixes introduce new errors.
 - **Evidence beats opinion.** A finding is rejected only with evidence (a source, a measurement, a recomputation). "Seems fine" is not a verdict.
 - **Same basis for every option.** Effort, risk and scores use one method across all columns (for example all agent-assisted, or all hand-built). Mixed bases are a Critical finding.
-- **Silent in the artefact.** The loop's workings live in `critique.md`; the artefact only gains fixes, answers and the short questions table (section 6).
+- **Silent in the artefact.** The loop's workings live in `critique.md`; the artefact only gains fixes and answers (section 6).
 
 ## 2. The loop
 
@@ -29,15 +29,15 @@
 |---|---|---|
 | 0. Snapshot | Copy `ARTIFACT` to `$TMPDIR/<name>-<YYYY-MM-DD-HHMM>.bak`. If `PREVIOUS` exists, diff it: list every removed row, risk, claim, constraint and number | Regression list: each removal is intentional (reason) or restored |
 | 1. Claim inventory | List every claim: fact, number, estimate, capability or limit of a system, comparison cell, reason for the recommendation | Each claim tagged `source` (artefact and section, evidence, measurement) or `estimate` (with basis). Untraceable claim = Critical |
-| 2. Number audit | Run `python3 .github/skills/deep-think/scripts/check_numbers.py <ARTIFACT>` (weighted totals, weights sum, effort sums, chart values). Then by hand: the same number in every section it appears; phases sum to the option total; scenario totals recomputed; spike, report, deck and page agree | Every mismatch = Critical. Cross-artefact conflicts listed |
+| 2. Number audit | Run `python3 .github/skills/deep-think/scripts/check_numbers.py <ARTIFACT>` (weighted totals, weights sum, effort sums, chart values). Then by hand: the same number in every section it appears; phases sum to the option total; spike, report, deck and page agree | Every mismatch = Critical. Cross-artefact conflicts listed |
 | 3. Reviewer panel | Each persona in section 3 asks its question bank **plus ≥ 3 questions specific to this artefact**, then tries to answer each from the artefact alone | Questions with verdict: answered (where) · weakly answered · not answered · design flaw |
 | 4. Loophole sweep | Walk every area of section 4 against the proposed design and every option, not only the favourite | Findings |
 | 5. Steelman | Write the strongest honest case (≤ 5 lines each) for the runner-up and for "keep today's way". Re-score with the priorities the audience stated | It wins → change the recommendation or make it a sequence with a trigger. It loses → one line why, answered in the artefact |
 | 6. Pre-mortem | "It is 12 months later and this failed." List the 5 most likely causes | Each maps to a risk row, a design change or a decision. Unmapped = Major |
 | 7. Classify | Severity and verdict per finding (section 5) | Findings table |
-| 8. Fix | Apply every Critical and Major fix in `ARTIFACT` and everything that depends on it: totals, scenarios, charts, summary lines, the recommendation, decisions, glossary. Then run the artefact's own self-check | Fixed artefact |
+| 8. Fix | Apply every Critical and Major fix in `ARTIFACT` and everything that depends on it: totals, charts, summary lines, the recommendation, decisions, glossary. Then run the artefact's own self-check | Fixed artefact |
 | 9. Repeat | Next pass from step 1 on the fixed file. **At least 2 passes, at most 5.** Stop when a full pass finds no new Critical or Major | `PASS_COUNT` |
-| 10. Record | Write or update `critique.md` (section 7). Add the questions table to the artefact (section 6) | `critique.md` |
+| 10. Record | Write or update `critique.md` (section 7) | `critique.md` |
 
 **Blocked:** a finding that could change the recommendation and can't be resolved from the sources (a missing fact, a policy only a person can state) → `EXIT = BLOCKED`: ask the user the exact question, with what changes under each answer. Never guess past it.
 
@@ -67,7 +67,7 @@
 | Recommendation | Survives the steelman · addresses the top pre-mortem cause · first step cheap, reversible and proves the riskiest assumption · switch or stop trigger measurable (a number, a date, an event) · says what we will **not** do · names who decides |
 | Risks and unknowns | Each risk has likelihood, impact, mitigation and the residual after it · each unknown has an owner, a due point and what it changes · "Unknown" likelihood has a way to learn it |
 | Omissions and consistency | Every harvested item used or set aside with a reason · nothing dropped since `PREVIOUS` by accident · reviewer comments on the card answered · spike, report, deck and page tell the same numbers and the same story |
-| Communication | Neutral before the recommendation (deck and page) · plain words · full short sentences, not telegram fragments: each line says who, what and which, and why it matters (presentation-deck SKILL.md Clear to a newcomer) · each section answers one question · the summary lines alone tell the story · hedged exactly as much as the evidence |
+| Communication | Neutral before the recommendation (deck and page) · plain words · full short sentences, not telegram fragments: each line says who, what and which, and why it matters (presentation-deck SKILL.md Plain words) · each section answers one question · the summary lines alone tell the story · hedged exactly as much as the evidence |
 
 ## 5. Severity and verdicts
 
@@ -87,16 +87,9 @@
 
 ## 6. What the artefact shows
 
-The artefact never shows the workings, only the result.
+The artefact never shows the workings, only the result: a fixed design, corrected numbers, an answer written where the reader needs it, a risk or an open question. No critique, challenge or expected-questions section is added.
 
-| Artefact | Adds |
-|---|---|
-| `spike.md` | `## Challenges Answered` before `## Recommendation`: `\| Question \| Asked by \| Answer \| Where \|`, ≤ 10 rows, the hardest questions, IDs allowed. Links `critique.md` |
-| `spike-report.md` | `## Questions We Expect` before `## Next Steps`: `\| Question \| Short answer \|`, ≤ 6 rows, plain words |
-| `presentation.md` | In section 5, a third table `\| Question we expect \| Short answer \| See \|`, ≤ 6 rows, plain words, `See` = section link |
-| `confluence/page.md` | In section 6, the same table with plain-text `See` (section number) |
-
-Pick the questions a leader is most likely to ask **and** that the document would otherwise answer worst.
+The hardest questions a leader is likely to ask, with short answers, go to `critique.md` and to the caller's EMIT so the presenter can prepare.
 
 ## 7. critique.md format
 
@@ -141,6 +134,6 @@ One file per work folder, newest run first; earlier runs stay below for history.
 - Steelman and pre-mortem done and mapped
 - Regression list resolved
 - The artefact's own self-check passes after the last fix
-- `critique.md` written, and the questions table is in the artefact
+- `critique.md` written
 
 EMIT to the caller: passes · findings by severity (fixed / answered / open / accepted / rejected) · the steelman verdict · conflicts left in other artefacts.

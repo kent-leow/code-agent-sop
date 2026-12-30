@@ -3,10 +3,10 @@
 Shared by **presentation-deck** (`presentation.md`) and **spike-plan** (`spike.md`, `spike-report.md`). 25 visual types `V1`–`V25`, each with when to use it, the Mermaid type, a copy-ready template and its rules.
 
 **Goal: show, don't tell.** Never draw a visual the evidence can't fill.
-- `spike.md` / `spike-report.md`: every entry whose **Trigger** is met MUST appear (the spike is the evidence record)
-- `presentation.md`: pick only the decisive visuals within the deck's budget (presentation-deck SKILL.md, Visuals); the rest stay in the spike
+- **Trigger** = when a visual is worth considering, not a quota. Draw it only when it makes the problem, the evidence or a solution clearer to the reader
+- `presentation.md`: stay within the deck's budget (presentation-deck SKILL.md, Visuals); the rest stay in the spike
 
-The `V#` codes are authoring shorthand: write them in spike Visual Index tables only, never in `presentation.md` text, labels or captions.
+The `V#` codes are authoring shorthand: never write them in any document.
 
 ## Contents
 - [1. Rules for every visual](#1-rules-for-every-visual)
@@ -118,7 +118,7 @@ Pick by the reader's question, not by taste. One question → one visual.
 ## 4. Architecture and structure
 
 ### V1 System architecture
-- **Trigger**: any spike/deck — the as-is picture (deck 2.1, spike Existing Codebase Context) and the to-be picture of the recommended option
+- **Trigger**: any spike/deck — the as-is picture (deck 1.1, spike What We Found) and the to-be picture of the recommended option
 - **Type**: `flowchart LR`, one `subgraph` per layer (Users · Channels · Services · Data · External). Change key on to-be diagrams
 
 ```mermaid
@@ -149,7 +149,7 @@ flowchart LR
 *Figure N. To-be architecture: Notify service added, Licence API updated. Source: [spike.md](./spike.md).* Change key line below.
 
 ### V2 C4 diagram
-- **Trigger**: ≥ 2 systems or ≥ 2 deployable apps involved. Level by audience: **Context** (people + systems) for non-tech sections and `spike-report.md`; **Container** (apps, DBs, queues) for the option sections; **Component** (inside one app) only in Appendix B / spike detail
+- **Trigger**: ≥ 2 systems or ≥ 2 deployable apps involved. Level by audience: **Context** (people + systems) for non-tech sections and `spike-report.md`; **Container** (apps, DBs, queues) for the option sections; **Component** (inside one app) only in spike detail
 - **Type**: `C4Context` / `C4Container` / `C4Component` / `C4Dynamic` / `C4Deployment` (experimental). Fallback: V1 flowchart with a `subgraph` per boundary
 - **Rules**: `Rel` labels say what flows ("Submits renewal", "JSON over HTTPS"); `_Ext` suffix for systems we don't own; `UpdateLayoutConfig` to keep it ≤ 3 per row
 
@@ -418,7 +418,7 @@ stateDiagram-v2
 
 ### V9 Class diagram
 - **Trigger**: an option adds/changes classes, interfaces or abstractions (strategy, adapter, port), or a shared model
-- **Type**: `classDiagram`; only members that matter to the decision; mark new/changed classes with the `<<new>>` / `<<changed>>` annotation. Engineering sections only (deck 5.x.2 / Appendix B, spike option detail)
+- **Type**: `classDiagram`; only members that matter to the decision; mark new/changed classes with the `<<new>>` / `<<changed>>` annotation. Engineering sections only (spike solution detail)
 
 ```mermaid
 %%{init: {'theme':'base','themeVariables':{'fontSize':'16px','primaryColor':'#ffffff','primaryBorderColor':'#333333','primaryTextColor':'#111111','lineColor':'#777777','secondaryColor':'#f5f5f5','tertiaryColor':'#ffffff'}}}%%
@@ -472,7 +472,7 @@ erDiagram
 ```
 
 ### V11 Data flow diagram
-- **Trigger**: personal/sensitive data, secrets or files cross a system or trust boundary (MANDATORY then in spike Security Considerations and deck Appendix B)
+- **Trigger**: personal/sensitive data, secrets or files cross a system or trust boundary (then shown in the spike's solution detail)
 - **Type**: `flowchart LR`, DFD shapes: external entity `[ ]` blue, process `(( ))` green, data store `[( )]` white; trust boundary = `subgraph` with a red dashed border via `style`. Edge labels name the data; 🔒 marks encrypted, ⚠️ marks sensitive in clear
 
 ```mermaid
@@ -643,7 +643,7 @@ quadrantChart
 | Efficiency (15) | 🟥 1 | 🟩 5 | 🟩 4 |
 | Build cost (15) | 🟩 5 | 🟨 3 | 🟩 4 |
 
-*Figure N. Option scores per criterion. Source: [spike.md](./spike.md) Weighted Scoring.* Scale: 🟥 1 · 🟧 2 · 🟨 3 · 🟩 4–5 (for non-score data state the value ranges per colour).
+*Figure N. Option scores per criterion. Source: [spike.md](./spike.md) Comparison.* Scale: 🟥 1 · 🟧 2 · 🟨 3 · 🟩 4–5 (for non-score data state the value ranges per colour).
 
 ### V24 Sankey diagram
 - **Trigger**: volume that flows and splits across stages — request funnel and drop-off, records through a pipeline (in → valid → rejected), cost allocation, traffic routing
@@ -683,7 +683,7 @@ Run before finishing `spike.md`, `spike-report.md` or `presentation.md`:
 
 | Check | Pass if |
 |---|---|
-| Triggers | Spike: every V-entry whose trigger is met is present, each skipped one has a reason in Visual Index. Deck: within its budget, each visual answers one decision question |
+| Useful | Each visual answers one question the reader has; deck within its budget |
 | Grounded | Every node, link and data point traces to code/artefact/measurement; projections labelled |
 | Caption | Every visual has `*Figure N. … Source: …*`; figure numbers are sequential |
 | Palette | Every flowchart/state node has a palette class; init line present; key line under multi-colour visuals |

@@ -85,6 +85,6 @@ Not every slice touches every layer — mark `N/A`, never omit silently.
 
 DEEP_THINK_PASS finds gaps in what a draft covers. CRITIQUE_LOOP attacks a finished design or decision document the way senior leaders will: does the design hold, is the effort real, is the comparison fair, does every number add up, does the recommendation survive its strongest counter-argument. Follow [critique.md](./critique.md) end to end:
 - Snapshot and regression diff → claim inventory → number audit (`python3 .github/skills/deep-think/scripts/check_numbers.py <ARTIFACT>`) → reviewer panel (9 personas) → loophole sweep → steelman → pre-mortem → classify → fix → repeat (2 to 5 passes, until no new Critical or Major)
-- Results go into the artefact only as fixes, answers and one short questions table; the workings go to `critique.md`
+- Results go into the artefact only as fixes and answers; the workings and expected questions go to `critique.md`
 - Never "win" by hiding a weakness: every attack ends as a fix, a written answer, an owned open question or a stated accepted risk
 

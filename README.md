@@ -203,8 +203,8 @@ In both variants (extended, general).
 | Agent | Purpose | Say |
 |---|---|---|
 | `generate-plan` | Requirements → `plan.md` with AC; greenfield → product-level plan | plan, I need, new app |
-| `spike-plan` | Time-boxed `spike.md` for plan unknowns, evidence-grounded diagrams and charts, challenged by a senior-reviewer critique loop; offers a deck after | spike, feasibility, de-risk |
-| `presentation-deck` | Short, public decision doc: solutions first, objective weighted comparison, then recommendation, challenged by a senior-reviewer critique loop; optionally a front-end-only Confluence spike page | present, deck, share, publish spike |
+| `spike-plan` | Concise `spike.md` + `spike-report.md`: problem, findings, 2-3 solutions, weighted comparison, recommendation, with diagrams and charts; critique loop runs behind the scenes; offers a deck after | spike, feasibility, de-risk |
+| `presentation-deck` | Short, public decision doc: problem, solutions, weighted comparison, recommendation, with diagrams and charts; critique loop runs behind the scenes; optionally a front-end-only Confluence spike page | present, deck, share, publish spike |
 | `generate-task` | `plan.md` → `task-NNN.md` slices (greenfield: `blueprint.md` first) | generate tasks, approve blueprint |
 | `execute-task` | Implement a task end-to-end: code, tests, checkboxes | execute task, implement |
 | `fix-task` | Apply fixes from review / bugs / failing tests + fix log | fix, bug, regression |

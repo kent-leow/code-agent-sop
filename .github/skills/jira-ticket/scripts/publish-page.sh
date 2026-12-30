@@ -56,7 +56,7 @@ upload_figures() {
     [[ "$name" =~ ^[a-z0-9][a-z0-9-]*\.png$ ]] || { echo "Error: unexpected attachment name '$name'" >&2; return 1; }
     jira_request PUT 200 "/wiki/rest/api/content/${id}/child/attachment" -H "X-Atlassian-Token: nocheck" \
       -F "file=@${FIGURES}/${name};type=image/png" --form-string "minorEdit=true" \
-      --form-string "comment=${MESSAGE}" > "$WORK/attachment.json"
+      --form-string "comment=${MESSAGE//,/;}" > "$WORK/attachment.json"   # Confluence splits comments on commas
     python3 -c '
 import json, sys
 titles = [r.get("title") for r in json.load(open(sys.argv[1])).get("results", [])]
@@ -71,7 +71,7 @@ if sys.argv[2] not in titles:
 # verify_figures PAGE_ID: the saved page must show every image (no "unknown attachment" placeholder).
 verify_figures() {
   [[ "$FIG_COUNT" -gt 0 ]] || return 0
-  jira_request GET 200 "/wiki/rest/api/content/${1}?expand=body.view" > "$WORK/saved.json"
+  jira_request GET 200 "/wiki/api/v2/pages/${1}?body-format=view" > "$WORK/saved.json"
   python3 -c '
 import json, sys
 view = json.load(open(sys.argv[1]))["body"]["view"]["value"]
@@ -106,17 +106,17 @@ if $CHECK; then
 fi
 
 if [[ -n "$PAGE_ID" ]]; then
-  jira_request GET 200 "/wiki/rest/api/content/${PAGE_ID}?expand=version,space" > "$WORK/current.json"
+  # Page read/update use the v2 API: v1 GET/PUT /wiki/rest/api/content/{id} answers HTTP 410 (removed).
+  jira_request GET 200 "/wiki/api/v2/pages/${PAGE_ID}" > "$WORK/current.json"
   upload_figures "$PAGE_ID"   # before the body, so the new version never shows a missing image
   python3 - "$WORK/current.json" "$WORK/body.html" "$TITLE" "$MESSAGE" > "$WORK/req.json" <<'EOF'
 import json, sys
 cur = json.load(open(sys.argv[1]))
-print(json.dumps({"id": cur["id"], "type": "page", "title": sys.argv[3],
-                  "space": {"key": cur["space"]["key"]},
+print(json.dumps({"id": cur["id"], "status": "current", "title": sys.argv[3],
                   "version": {"number": cur["version"]["number"] + 1, "message": sys.argv[4]},
-                  "body": {"storage": {"value": open(sys.argv[2]).read(), "representation": "storage"}}}))
+                  "body": {"representation": "storage", "value": open(sys.argv[2]).read()}}))
 EOF
-  jira_request PUT 200 "/wiki/rest/api/content/${PAGE_ID}" -H "Content-Type: application/json" \
+  jira_request PUT 200 "/wiki/api/v2/pages/${PAGE_ID}" -H "Content-Type: application/json" \
     --data "@$WORK/req.json" > "$WORK/out.json"
 else
   CQL=$(python3 -c 'import sys,urllib.parse; t=sys.argv[2].replace("\\","\\\\").replace("\"","\\\""); print(urllib.parse.quote(f"space = \"{sys.argv[1]}\" AND type = page AND title = \"{t}\""))' "$SPACE" "$TITLE")
@@ -127,14 +127,19 @@ hits = json.load(open(sys.argv[1])).get("results", [])
 if hits:
     sys.exit(f"Error: a page with this title already exists (id {hits[0]['id']}); pass --page-id {hits[0]['id']} to update it")
 EOF
-  python3 - "$WORK/body.html" "$TITLE" "$SPACE" "$PARENT_ID" > "$WORK/req.json" <<'EOF'
+  # v2 create needs the numeric space id, not the key.
+  jira_request GET 200 "/wiki/api/v2/spaces?keys=${SPACE}&limit=1" > "$WORK/space.json"
+  python3 - "$WORK/body.html" "$TITLE" "$WORK/space.json" "$PARENT_ID" "$SPACE" > "$WORK/req.json" <<'EOF'
 import json, sys
-print(json.dumps({"type": "page", "title": sys.argv[2], "space": {"key": sys.argv[3]},
-                  "ancestors": [{"id": sys.argv[4]}],
-                  "body": {"storage": {"value": open(sys.argv[1]).read(), "representation": "storage"}}}))
+spaces = json.load(open(sys.argv[3])).get("results", [])
+if not spaces:
+    sys.exit(f"Error: space {sys.argv[5]} not found")
+print(json.dumps({"spaceId": spaces[0]["id"], "status": "current", "title": sys.argv[2],
+                  "parentId": sys.argv[4],
+                  "body": {"representation": "storage", "value": open(sys.argv[1]).read()}}))
 EOF
   # POST is never retried (_http.sh): on a network error, search the title before re-running.
-  jira_request POST 200 "/wiki/rest/api/content" -H "Content-Type: application/json" \
+  jira_request POST 200 "/wiki/api/v2/pages" -H "Content-Type: application/json" \
     --data "@$WORK/req.json" > "$WORK/out.json"
 fi
 
@@ -143,7 +148,8 @@ if [[ -z "$PAGE_ID" ]]; then upload_figures "$NEW_ID"; fi   # a new page needs i
 python3 - "$WORK/out.json" "$JIRA_BASE_URL" <<'EOF'
 import json, sys
 o = json.load(open(sys.argv[1]))
+links = o.get("_links", {})
 print(f"Page: {o['id']} · version {o['version']['number']} · {o['title']}")
-print(f"URL: {sys.argv[2]}/wiki{o['_links']['webui']}")
+print(f"URL: {links.get('base', sys.argv[2] + '/wiki')}{links.get('webui', '/pages/' + str(o['id']))}")
 EOF
 verify_figures "$NEW_ID"
